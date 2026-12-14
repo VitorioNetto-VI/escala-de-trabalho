@@ -21,6 +21,7 @@ Plataforma SaaS em português para auxiliar gestores na geração e administraç
 ## Banco de dados
 
 O projeto usa PostgreSQL no Neon, Prisma 7 e migrations versionadas em `prisma/migrations`.
+O `npm run build` gera novamente o Prisma Client antes de compilar; configure `DATABASE_URL_UNPOOLED` também no ambiente de build do Vercel.
 
 ## Uso como visitante
 
