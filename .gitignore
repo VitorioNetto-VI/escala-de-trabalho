@@ -1,0 +1,20 @@
+# Dependências
+/node_modules
+
+# Next.js
+/.next
+/out
+
+# Ambiente local
+.env
+.env*.local
+
+# Prisma
+/src/generated
+
+# Logs e cobertura
+*.log
+/coverage
+
+# Sistema
+.DS_Store

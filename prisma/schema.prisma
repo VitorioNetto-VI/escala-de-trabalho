@@ -1,0 +1,196 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum PapelUsuario {
+  GESTOR
+  ADMIN
+}
+
+enum TipoLicenca {
+  FREE
+  EXECUTIVA
+}
+
+enum Senioridade {
+  JUNIOR
+  PLENO
+  SENIOR
+}
+
+enum TipoEscalaItem {
+  TRABALHO
+  FOLGA
+}
+
+model Empresa {
+  id                    String       @id @default(cuid())
+  nome                  String
+  quantidadeFuncionarios Int
+  fluxoDiario           Int
+  fluxoSemanal          Int
+  fluxoMensal           Int
+  fuso                  String
+  criadaEm              DateTime     @default(now())
+  atualizadaEm          DateTime     @updatedAt
+  usuarios              Usuario[]
+  licencas              Licenca[]
+  funcionarios          Funcionario[]
+  escalas               Escala[]
+  regrasJornada         RegraJornada[]
+
+  @@index([nome])
+}
+
+model Usuario {
+  id         String      @id @default(cuid())
+  email      String      @unique
+  senhaHash  String
+  papel      PapelUsuario
+  bonusGeracaoUsado Boolean @default(false)
+  empresaId  String?
+  empresa    Empresa?    @relation(fields: [empresaId], references: [id])
+  criadoEm   DateTime    @default(now())
+  atualizadoEm DateTime  @updatedAt
+
+  @@index([empresaId])
+}
+
+model Licenca {
+  id         String      @id @default(cuid())
+  empresaId  String
+  empresa    Empresa     @relation(fields: [empresaId], references: [id])
+  tipo       TipoLicenca
+  inicio     DateTime
+  fim        DateTime
+  ativa      Boolean     @default(true)
+  criadoEm   DateTime    @default(now())
+
+  historicosAnteriores HistoricoLicenca[] @relation("LicencaAnterior")
+  historicosNovos      HistoricoLicenca[] @relation("LicencaNova")
+
+  @@index([empresaId, ativa])
+  @@index([inicio, fim])
+}
+
+model HistoricoLicenca {
+  id              String   @id @default(cuid())
+  licencaAnteriorId String?
+  licencaAnterior Licenca? @relation("LicencaAnterior", fields: [licencaAnteriorId], references: [id])
+  licencaNovaId   String
+  licencaNova     Licenca  @relation("LicencaNova", fields: [licencaNovaId], references: [id])
+  adminId         String
+  observacao      String?
+  alteradaEm      DateTime @default(now())
+
+  @@index([licencaNovaId])
+  @@index([adminId])
+}
+
+model Funcionario {
+  id                   String      @id @default(cuid())
+  empresaId            String
+  empresa              Empresa     @relation(fields: [empresaId], references: [id])
+  nome                 String
+  cargaHorariaSemanal  Int
+  funcao               String
+  idade                Int
+  contato              String
+  tempoEmpresaMeses    Int
+  senioridade          Senioridade
+  ativo                Boolean     @default(true)
+  criadoEm             DateTime    @default(now())
+  atualizadoEm         DateTime    @updatedAt
+  itensEscala          EscalaItem[]
+
+  @@index([empresaId, ativo])
+  @@index([empresaId, funcao])
+}
+
+model Escala {
+  id           String       @id @default(cuid())
+  empresaId    String
+  empresa      Empresa      @relation(fields: [empresaId], references: [id])
+  mes          Int
+  ano          Int
+  dataInicial  DateTime     @db.Date
+  dataFinal    DateTime     @db.Date
+  modelo       String
+  regraAplicada String
+  versao       Int          @default(1)
+  criadaEm     DateTime     @default(now())
+  atualizadaEm DateTime     @updatedAt
+  itens        EscalaItem[]
+
+  @@unique([empresaId, mes, ano, versao])
+  @@index([empresaId, dataInicial, dataFinal])
+}
+
+model EscalaItem {
+  id              String          @id @default(cuid())
+  escalaId        String
+  escala          Escala          @relation(fields: [escalaId], references: [id], onDelete: Cascade)
+  funcionarioId   String
+  funcionario     Funcionario     @relation(fields: [funcionarioId], references: [id])
+  nomeFuncionario String
+  funcaoFuncionario String
+  data            DateTime      @db.Date
+  tipo            TipoEscalaItem
+  entrada         String?
+  saida           String?
+  intervalo       Int?
+  minutos         Int
+
+  @@index([escalaId, data])
+  @@index([funcionarioId, data])
+}
+
+model UsoGeracao {
+  id           String   @id @default(cuid())
+  visitanteHash String?
+  empresaId    String?
+  data         DateTime @default(now())
+  escalaId     String?
+
+  @@index([visitanteHash, data])
+  @@index([empresaId, data])
+}
+
+model RateLimitVisitante {
+  id            String   @id @default(cuid())
+  visitanteHash String
+  ipHash        String
+  criadoEm      DateTime @default(now())
+
+  @@index([visitanteHash, criadoEm])
+  @@index([ipHash, criadoEm])
+  @@index([criadoEm])
+}
+
+model RegraJornada {
+  id                    String   @id @default(cuid())
+  empresaId             String?
+  empresa               Empresa? @relation(fields: [empresaId], references: [id])
+  inicioVigencia        DateTime
+  fimVigencia           DateTime?
+  maximoSemanal         Int
+  maximoDiario          Int
+  folgasMinimasSemana   Int
+
+  @@index([empresaId, inicioVigencia])
+}
+
+model RascunhoImportacao {
+  id           String   @id @default(cuid())
+  tokenHash    String   @unique
+  dadosRecebidos Json
+  expiraEm     DateTime
+  criadoEm     DateTime @default(now())
+
+  @@index([expiraEm])
+}
