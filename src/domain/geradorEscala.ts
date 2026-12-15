@@ -329,7 +329,12 @@ export function gerarEscala(
     }
   }
 
-  for (const funcionario of funcionariosComSimulacao) {
+  const itensPorFuncionarioData = new Map(
+    itens.map((item) => [`${item.funcionarioId}:${item.data}`, item]),
+  );
+  const minutosPorDia = Math.round(preferencias.horasPorDia * 60);
+  for (let indiceFuncionario = 0; indiceFuncionario < funcionariosComSimulacao.length; indiceFuncionario += 1) {
+    const funcionario = funcionariosComSimulacao[indiceFuncionario];
     const primeiraSemana = inicioSemana(dias[0]);
     const ultimaSemana = inicioSemana(dias[dias.length - 1]);
 
@@ -341,13 +346,21 @@ export function gerarEscala(
       const inicio = new Date(inicioSemanaAtual);
       const fim = fimSemana(inicio);
       const regra = regraDaSemana(inicio, fim);
-      const itensDaSemana = itens.filter((item) =>
-        item.funcionarioId === funcionario.id
-        && item.data >= inicio.toISOString().slice(0, 10)
-        && item.data <= fim.toISOString().slice(0, 10),
-      );
-      const folgas = itensDaSemana.filter((item) => item.tipo === "FOLGA").length;
-      const minutosTrabalhados = itensDaSemana.reduce((total, item) => total + item.minutos, 0);
+      let folgas = 0;
+      let minutosTrabalhados = 0;
+      for (let dataSemanaAtual = inicio.getTime(); dataSemanaAtual <= fim.getTime(); dataSemanaAtual += 24 * 60 * 60 * 1000) {
+        const data = new Date(dataSemanaAtual);
+        const chave = `${funcionario.id}:${data.toISOString().slice(0, 10)}`;
+        const item = itensPorFuncionarioData.get(chave);
+        if (item) {
+          if (item.tipo === "FOLGA") folgas += 1;
+          minutosTrabalhados += item.minutos;
+        } else if (dataTrabalhada(data, funcionario, preferencias, indiceFuncionario, operacaoSimulada)) {
+          minutosTrabalhados += minutosPorDia;
+        } else {
+          folgas += 1;
+        }
+      }
 
       if (
         preferencias.modelo === "12X36"

@@ -33,6 +33,10 @@ const operacao: Operacao = {
   fluxoPorSemana: Array(6).fill("NAO_INFORMADO"),
   fluxoPorMes: Array(12).fill("NAO_INFORMADO"),
 };
+const operacaoTodosDias: Operacao = {
+  ...operacao,
+  diasAbertos: ["SEGUNDA", "TERCA", "QUARTA", "QUINTA", "SEXTA", "SABADO", "DOMINGO"],
+};
 
 describe("gerador de escala", () => {
   it("gera um calendário mensal real com 5x2", () => {
@@ -115,6 +119,24 @@ describe("gerador de escala", () => {
     if (!resultado.valido) {
       expect(resultado.motivo).toContain("carga horária semanal informada de 36 horas");
     }
+  });
+
+  it("valida folgas da semana final usando também os dias fora do mês", () => {
+    const funcionarios = Array.from({ length: 4 }, (_, indice) => ({
+      ...funcionario,
+      id: `func-${indice + 1}`,
+      nome: `Funcionário ${indice + 1}`,
+    }));
+    const resultado = gerarEscala(funcionarios, {
+      mes: 12,
+      ano: 2026,
+      modelo: "5X2",
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    }, operacaoTodosDias);
+
+    expect(resultado.valido).toBe(true);
   });
 
   it("gera 6x1 quando escolhido, recomenda 5x2 e exibe alerta após 16/12/2026", () => {
