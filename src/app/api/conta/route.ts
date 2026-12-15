@@ -45,7 +45,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const senhaHash = await hash(entrada.data.senha, 12);
     const resultado = await prisma.$transaction(async (transacao) => {
       const empresa = await transacao.empresa.create({
-        data: entrada.data.empresa,
+        data: {
+          ...entrada.data.empresa,
+          diasAbertos: entrada.data.operacao.diasAbertos as Prisma.InputJsonValue,
+          horariosFuncionamento: entrada.data.operacao.horariosPorDia as Prisma.InputJsonValue,
+          fluxoPorDia: entrada.data.operacao.fluxoPorDia as Prisma.InputJsonValue,
+          fluxoPorSemana: entrada.data.operacao.fluxoPorSemana as Prisma.InputJsonValue,
+          fluxoPorMes: entrada.data.operacao.fluxoPorMes as Prisma.InputJsonValue,
+        },
       });
 
       const usuario = await transacao.usuario.create({
@@ -59,7 +66,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
       await transacao.funcionario.createMany({
         data: entrada.data.funcionarios.map((funcionario) => ({
-          ...funcionario,
+          nome: funcionario.nome,
+          cargaHorariaSemanal: funcionario.cargaHorariaSemanal,
+          funcao: funcionario.funcao,
+          idade: funcionario.idade,
+          contato: funcionario.contato,
+          tempoEmpresaMeses: funcionario.tempoEmpresaMeses,
+          senioridade: funcionario.senioridade,
           empresaId: empresa.id,
         })),
       });

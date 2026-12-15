@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@/generated/prisma/client";
 import { gerarEscala } from "@/domain/geradorEscala";
 import type { FuncionarioEscala } from "@/domain/geradorEscala";
 import { geracaoVisitanteSchema } from "@/domain/cadastro";
@@ -6,6 +7,7 @@ import { cotaFreeAposCadastro, cotaVisitante } from "@/domain/cotas";
 import { prisma } from "@/lib/prisma";
 import { lerJsonLimitado } from "@/lib/request";
 import { lerSessao } from "@/lib/sessao";
+import { obterPadraoFolgasAnterior } from "@/lib/padraoEscala";
 import {
   definirCookieVisitante,
   identidadeVisitante,
@@ -74,20 +76,44 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const funcionarios: FuncionarioEscala[] = contaAtiva
     ? contaAtiva.empresa.funcionarios.map((funcionario) => ({
         id: funcionario.id,
-        nome: funcionario.nome,
+        nome: funcionario.nome ?? `Funcionário ${funcionario.id.slice(0, 6)}`,
         funcao: funcionario.funcao,
         idade: funcionario.idade,
         cargaHorariaSemanal: funcionario.cargaHorariaSemanal,
         senioridade: funcionario.senioridade,
+        tipoVinculo: funcionario.tipoVinculo,
       }))
     : entrada.data.funcionarios.map((funcionario, indice) => ({
-        id: `visitante-${indice}`,
+      id: funcionario.id ?? `visitante-${indice}`,
         ...funcionario,
       }));
-  const resultado = gerarEscala(funcionarios, entrada.data.preferencias);
+  const padraoFolgasAnterior =
+    contaAtiva && entrada.data.preferencias.manterPadraoAnterior
+    ? await obterPadraoFolgasAnterior(
+        contaAtiva.empresaId,
+        entrada.data.preferencias.ano,
+        entrada.data.preferencias.mes,
+      )
+    : undefined;
+  const resultado = gerarEscala(
+    funcionarios,
+    { ...entrada.data.preferencias, padraoFolgasAnterior: padraoFolgasAnterior ?? undefined },
+    entrada.data.operacao,
+  );
   if (!resultado.valido) {
     return definirCookieVisitante(
       NextResponse.json({ erro: resultado.motivo }, { status: 422 }),
+      identidade,
+    );
+  }
+
+  if (contaAtiva && resultado.requerAjuste) {
+    return definirCookieVisitante(
+      NextResponse.json({
+        erro: "A escala ainda tem dias sem a cobertura mínima. Escolha uma sugestão e gere uma nova prévia.",
+        cobertura: resultado.cobertura,
+        sugestoes: resultado.sugestoes,
+      }, { status: 422 }),
       identidade,
     );
   }
@@ -116,6 +142,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       if (!cota.permitido) {
         return { permitido: false as const, motivo: cota.motivo, exigeCadastro: false };
       }
+
+      await transacao.empresa.update({
+        where: { id: contaAtiva.empresaId },
+        data: {
+          diasAbertos: entrada.data.operacao.diasAbertos as Prisma.InputJsonValue,
+          horariosFuncionamento: entrada.data.operacao.horariosPorDia as Prisma.InputJsonValue,
+          fluxoPorDia: entrada.data.operacao.fluxoPorDia as Prisma.InputJsonValue,
+          fluxoPorSemana: entrada.data.operacao.fluxoPorSemana as Prisma.InputJsonValue,
+          fluxoPorMes: entrada.data.operacao.fluxoPorMes as Prisma.InputJsonValue,
+        },
+      });
 
       if (totalGeracoes >= 3 && !contaAtual.bonusGeracaoUsado) {
         await transacao.usuario.update({
@@ -149,19 +186,53 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           dataInicial,
           dataFinal,
           modelo: entrada.data.preferencias.modelo,
-          regraAplicada: JSON.stringify(entrada.data.preferencias),
+          regraAplicada: JSON.stringify({
+            preferencias: entrada.data.preferencias,
+            operacao: entrada.data.operacao,
+          }),
           versao,
         },
       });
 
+      const idsFuncionarios = new Map(
+        contaAtiva.empresa.funcionarios.map((funcionario) => [funcionario.id, funcionario.id]),
+      );
+      let novosFuncionariosSimulados = 0;
+      for (const funcionario of resultado.funcionariosSimulados) {
+        if (idsFuncionarios.has(funcionario.id)) continue;
+        const criado = await transacao.funcionario.create({
+          data: {
+            empresaId: contaAtiva.empresaId,
+            nome: funcionario.nome,
+            cargaHorariaSemanal: funcionario.cargaHorariaSemanal,
+            funcao: funcionario.funcao,
+            idade: funcionario.idade,
+            contato: null,
+            tempoEmpresaMeses: null,
+            senioridade: funcionario.senioridade,
+            tipoVinculo: funcionario.tipoVinculo ?? "CONTRATACAO_SIMULADA",
+          },
+        });
+        idsFuncionarios.set(funcionario.id, criado.id);
+        novosFuncionariosSimulados += 1;
+      }
+
+      if (novosFuncionariosSimulados > 0) {
+        await transacao.empresa.update({
+          where: { id: contaAtiva.empresaId },
+          data: { quantidadeFuncionarios: { increment: novosFuncionariosSimulados } },
+        });
+      }
+
       await transacao.escalaItem.createMany({
         data: resultado.itens.map((item) => ({
           escalaId: escala.id,
-          funcionarioId: item.funcionarioId,
+          funcionarioId: idsFuncionarios.get(item.funcionarioId) ?? item.funcionarioId,
           nomeFuncionario: item.nomeFuncionario,
           funcaoFuncionario: item.funcaoFuncionario,
           data: new Date(`${item.data}T00:00:00.000Z`),
           tipo: item.tipo,
+          tipoVinculoFuncionario: item.tipoVinculoFuncionario,
           entrada: item.entrada,
           saida: item.saida,
           intervalo: item.intervalo,

@@ -28,6 +28,7 @@ describe("calendário mensal", () => {
         saida: "17:00",
         intervalo: 60,
         minutos: 480,
+        tipoVinculoFuncionario: "EFETIVO",
       },
       {
         funcionarioId: "ana",
@@ -39,6 +40,7 @@ describe("calendário mensal", () => {
         saida: "17:00",
         intervalo: 60,
         minutos: 480,
+        tipoVinculoFuncionario: "EFETIVO",
       },
     ]);
 

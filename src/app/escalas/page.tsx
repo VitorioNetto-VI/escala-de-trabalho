@@ -50,6 +50,7 @@ const escalaSchema = z.object({
     saida: z.string().nullable(),
     intervalo: z.number().nullable(),
     minutos: z.number(),
+    tipoVinculoFuncionario: z.enum(["EFETIVO", "CONTRATACAO_SIMULADA", "FREELANCER_SIMULADO"]),
   })),
 });
 

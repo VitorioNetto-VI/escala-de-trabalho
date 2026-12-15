@@ -7,6 +7,14 @@ import {
   validarDescansoMinimo,
   validarIntervalo,
 } from "./jornada";
+import {
+  diaSemanaDaData,
+  indiceDiaSemana,
+  melhorDiaFechado,
+  piorDiaAberto,
+  type DiaSemana,
+  type Operacao,
+} from "./operacao";
 
 export type ModeloEscala = "5X2" | "4X3" | "6X1" | "12X36";
 
@@ -15,11 +23,17 @@ export type SenioridadeEscala = "JUNIOR" | "PLENO" | "SENIOR";
 export type FuncionarioEscala = {
   id: string;
   nome: string;
-  funcao: string;
-  idade: number;
+  funcao: string | null;
+  idade: number | null;
   cargaHorariaSemanal: number;
-  senioridade: SenioridadeEscala;
+  senioridade: SenioridadeEscala | null;
+  tipoVinculo?: "EFETIVO" | "CONTRATACAO_SIMULADA" | "FREELANCER_SIMULADO";
 };
+
+export type AjusteOperacional =
+  | { tipo: "NENHUM" }
+  | { tipo: "CONTRATACAO" | "FREELANCER"; quantidade: number }
+  | { tipo: "FECHAR_DIA" | "ABRIR_DIA"; diaSemana: DiaSemana };
 
 export type PreferenciasEscala = {
   mes: number;
@@ -28,19 +42,27 @@ export type PreferenciasEscala = {
   horarioEntrada: string;
   horasPorDia: number;
   acordoOuConvencao: boolean;
+  ajuste?: AjusteOperacional;
+  manterPadraoAnterior?: boolean;
+  padraoFolgasAnterior?: Record<string, number[]>;
 };
 
 export type ItemEscalaGerado = {
   funcionarioId: string;
   nomeFuncionario: string;
-  funcaoFuncionario: string;
+  funcaoFuncionario: string | null;
   data: string;
   tipo: "TRABALHO" | "FOLGA";
   entrada: string | null;
   saida: string | null;
   intervalo: number | null;
   minutos: number;
+  tipoVinculoFuncionario: "EFETIVO" | "CONTRATACAO_SIMULADA" | "FREELANCER_SIMULADO";
 };
+
+export type SugestaoOperacional =
+  | { tipo: "CONTRATACAO" | "FREELANCER"; quantidade: number; descricao: string }
+  | { tipo: "FECHAR_DIA" | "ABRIR_DIA"; diaSemana: DiaSemana; fluxo: string; descricao: string };
 
 export type ResultadoGeracao =
   | {
@@ -49,6 +71,16 @@ export type ResultadoGeracao =
       resumo: string;
       avisos: string[];
       modeloRecomendado: "5X2" | null;
+      cobertura: {
+        diaSemana: DiaSemana;
+        data: string;
+        escalados: number;
+        minimo: number;
+        faltam: number;
+      }[];
+      sugestoes: SugestaoOperacional[];
+      requerAjuste: boolean;
+      funcionariosSimulados: FuncionarioEscala[];
     }
   | { valido: false; motivo: string };
 
@@ -91,20 +123,55 @@ function folgasPorModelo(modelo: ModeloEscala, dia: Date, indiceFuncionario: num
     return (diaDoMes - 1 + indiceFuncionario) % 7 >= 4;
   }
 
-  if (dia.getUTCDay() === 0) {
-    return true;
+  if (modelo === "5X2") {
+    const quantidadeDomingos = Array.from(
+      { length: new Date(Date.UTC(dia.getUTCFullYear(), dia.getUTCMonth() + 1, 0)).getUTCDate() },
+      (_, indice) => new Date(Date.UTC(dia.getUTCFullYear(), dia.getUTCMonth(), indice + 1)),
+    ).filter((data) => data.getUTCDay() === 0).length;
+    const domingoFolgaIndice = indiceFuncionario % quantidadeDomingos;
+    const domingoDoMes = Math.floor((diaDoMes - 1) / 7);
+    const domingoFolga = domingoDoMes === domingoFolgaIndice;
+
+    if (dia.getUTCDay() === 0) {
+      return domingoFolga;
+    }
+
+    const diaUtil = dia.getUTCDay();
+    const primeiraFolga = (indiceFuncionario % 5) + 1;
+    const segundaFolga = ((indiceFuncionario + 1) % 5) + 1;
+    return diaUtil === primeiraFolga || (!domingoFolga && diaUtil === segundaFolga);
   }
 
-  if (indiceFuncionario % 2 === 0) {
-    return dia.getUTCDay() === 6;
+  const posicao = (diaDoMes - 1 + indiceFuncionario) % 7;
+  return posicao >= 5;
+}
+
+function dataTrabalhada(
+  dia: Date,
+  funcionario: FuncionarioEscala,
+  preferencias: PreferenciasEscala,
+  indiceFuncionario: number,
+  operacao: Operacao | undefined,
+): boolean {
+  const diaSemana = diaSemanaDaData(dia);
+  if (operacao && !operacao.diasAbertos.includes(diaSemana)) {
+    return false;
   }
 
-  return dia.getUTCDay() === 1;
+  const padraoAnterior = preferencias.manterPadraoAnterior
+    ? preferencias.padraoFolgasAnterior?.[funcionario.id]
+    : undefined;
+  if (padraoAnterior && padraoAnterior.includes(indiceDiaSemana(diaSemana))) {
+    return false;
+  }
+
+  return !folgasPorModelo(preferencias.modelo, dia, indiceFuncionario);
 }
 
 export function gerarEscala(
   funcionarios: FuncionarioEscala[],
   preferencias: PreferenciasEscala,
+  operacao?: Operacao,
 ): ResultadoGeracao {
   if (preferencias.mes < 1 || preferencias.mes > 12) {
     return { valido: false, motivo: "O mês informado é inválido." };
@@ -112,6 +179,10 @@ export function gerarEscala(
 
   if (funcionarios.length === 0) {
     return { valido: false, motivo: "Cadastre pelo menos um funcionário antes de gerar a escala." };
+  }
+
+  if (operacao && operacao.diasAbertos.length === 0) {
+    return { valido: false, motivo: "Selecione pelo menos um dia de funcionamento." };
   }
 
   const entrada = horarioParaNumero(preferencias.horarioEntrada);
@@ -143,21 +214,84 @@ export function gerarEscala(
     return { valido: false, motivo: descanso.motivo };
   }
 
+  let diasAbertos = operacao?.diasAbertos.slice() ?? [
+    "SEGUNDA", "TERCA", "QUARTA", "QUINTA", "SEXTA", "SABADO", "DOMINGO",
+  ] as DiaSemana[];
+  if (preferencias.ajuste?.tipo === "FECHAR_DIA") {
+    const diaParaFechar = preferencias.ajuste.diaSemana;
+    if (!diasAbertos.includes(diaParaFechar)) {
+      return { valido: false, motivo: "O dia escolhido para fechar já está fechado." };
+    }
+    diasAbertos = diasAbertos.filter((dia) => dia !== diaParaFechar);
+  }
+  if (preferencias.ajuste?.tipo === "ABRIR_DIA") {
+    const diaParaAbrir = preferencias.ajuste.diaSemana;
+    if (diasAbertos.includes(diaParaAbrir)) {
+      return { valido: false, motivo: "O dia escolhido para abrir já está aberto." };
+    }
+    diasAbertos = [...diasAbertos, diaParaAbrir];
+  }
+  if (diasAbertos.length === 0) {
+    return { valido: false, motivo: "A simulação não pode fechar todos os dias de funcionamento." };
+  }
+
+  const operacaoSimulada = operacao
+    ? { ...operacao, diasAbertos }
+    : undefined;
+  const funcionariosComSimulacao = funcionarios.slice();
+  const ajuste = preferencias.ajuste;
+  if (ajuste?.tipo === "CONTRATACAO" || ajuste?.tipo === "FREELANCER") {
+    const tipoSimulacao = ajuste.tipo;
+    const quantidade = ajuste.quantidade;
+    for (let indice = 1; indice <= quantidade; indice += 1) {
+      funcionariosComSimulacao.push({
+        id: `simulado:${tipoSimulacao}:${indice}`,
+        nome: `${tipoSimulacao === "CONTRATACAO" ? "Contratação" : "Freelancer"} simulada ${indice}`,
+        funcao: null,
+        idade: null,
+        cargaHorariaSemanal: Math.max(...funcionarios.map((item) => item.cargaHorariaSemanal)),
+        senioridade: null,
+        tipoVinculo: tipoSimulacao === "CONTRATACAO" ? "CONTRATACAO_SIMULADA" : "FREELANCER_SIMULADO",
+      });
+    }
+  }
+
   const itens: ItemEscalaGerado[] = [];
   const dias = diasDoMes(preferencias.mes, preferencias.ano);
 
-  for (let indiceFuncionario = 0; indiceFuncionario < funcionarios.length; indiceFuncionario += 1) {
-    const funcionario = funcionarios[indiceFuncionario];
+  for (let indiceFuncionario = 0; indiceFuncionario < funcionariosComSimulacao.length; indiceFuncionario += 1) {
+    const funcionario = funcionariosComSimulacao[indiceFuncionario];
 
-    if (menorTrabalhaNoite(funcionario.idade, entrada, saida)) {
+    if (
+      (funcionario.idade === null && (entrada >= 22 || saida > 22 || saida <= entrada))
+      || (funcionario.idade !== null && menorTrabalhaNoite(funcionario.idade, entrada, saida))
+    ) {
       return {
         valido: false,
-        motivo: `Menor de 18 anos não pode trabalhar em horário noturno: ${funcionario.nome}.`,
+        motivo: funcionario.idade === null
+          ? `Informe a idade de ${funcionario.nome} antes de atribuir horário noturno.`
+          : `Menor de 18 anos não pode trabalhar em horário noturno: ${funcionario.nome}.`,
       };
     }
 
     for (const dia of dias) {
-      const folga = folgasPorModelo(preferencias.modelo, dia, indiceFuncionario);
+      const diaSemana = diaSemanaDaData(dia);
+      const horarioDia = operacaoSimulada?.horariosPorDia[diaSemana];
+      const horarioDoDia = horarioDia;
+      if (
+        horarioDoDia
+        && diasAbertos.includes(diaSemana)
+        && (preferencias.horarioEntrada < horarioDia.abertura
+          || numeroParaHorario(saida) > horarioDia.fechamento)
+      ) {
+        return {
+          valido: false,
+          motivo: `O turno de ${funcionario.nome} está fora do horário de funcionamento de ${diaSemana.toLocaleLowerCase("pt-BR")}.`,
+        };
+      }
+
+      const trabalho = dataTrabalhada(dia, funcionario, preferencias, indiceFuncionario, operacaoSimulada);
+      const folga = !trabalho;
       if (folga) {
         itens.push({
           funcionarioId: funcionario.id,
@@ -169,6 +303,7 @@ export function gerarEscala(
           saida: null,
           intervalo: null,
           minutos: 0,
+          tipoVinculoFuncionario: funcionario.tipoVinculo ?? "EFETIVO",
         });
         continue;
       }
@@ -184,6 +319,7 @@ export function gerarEscala(
         saida: numeroParaHorario(saida),
         intervalo: intervaloMinutos,
         minutos: minutosTrabalhados,
+        tipoVinculoFuncionario: funcionario.tipoVinculo ?? "EFETIVO",
       });
     }
 
@@ -193,7 +329,7 @@ export function gerarEscala(
     }
   }
 
-  for (const funcionario of funcionarios) {
+  for (const funcionario of funcionariosComSimulacao) {
     const primeiraSemana = inicioSemana(dias[0]);
     const ultimaSemana = inicioSemana(dias[dias.length - 1]);
 
@@ -219,7 +355,15 @@ export function gerarEscala(
         || preferencias.modelo === "5X2"
         || preferencias.modelo === "6X1"
       ) {
-        if (minutosTrabalhados > regra.maximoSemanalMinutos) {
+        const limiteSemanalContrato = funcionario.cargaHorariaSemanal * 60;
+        const limiteSemanal = Math.min(regra.maximoSemanalMinutos, limiteSemanalContrato);
+        if (minutosTrabalhados > limiteSemanal) {
+          if (limiteSemanalContrato < regra.maximoSemanalMinutos) {
+            return {
+              valido: false,
+              motivo: `A escala excede a carga horária semanal informada de ${funcionario.cargaHorariaSemanal} horas para ${funcionario.nome}. Reduza as horas diárias ou escolha outro modelo.`,
+            };
+          }
           return {
             valido: false,
             motivo: `A semana de ${inicio.toISOString().slice(0, 10)} excede o máximo de ${regra.maximoSemanalMinutos / 60} horas para ${funcionario.nome}.`,
@@ -227,16 +371,96 @@ export function gerarEscala(
         }
       }
 
-      if (
-        preferencias.modelo !== "12X36"
-        && preferencias.modelo !== "6X1"
-        && folgas < regra.folgasMinimasSemana
-      ) {
+      if (preferencias.modelo !== "12X36" && preferencias.modelo !== "6X1" && folgas < regra.folgasMinimasSemana) {
         return {
           valido: false,
           motivo: `A semana de ${inicio.toISOString().slice(0, 10)} não contém as folgas mínimas exigidas para ${funcionario.nome}.`,
         };
       }
+    }
+  }
+
+  const domingos = dias.filter((dia) => dia.getUTCDay() === 0);
+  for (const funcionario of funcionariosComSimulacao) {
+    const domingosDeFolga = domingos.some((domingo) =>
+      itens.some((item) =>
+        item.funcionarioId === funcionario.id
+        && item.data === domingo.toISOString().slice(0, 10)
+        && item.tipo === "FOLGA",
+      ),
+    );
+
+    if (!domingosDeFolga) {
+      const domingoDisponivel = domingos.find((domingo) =>
+        itens.some((item) =>
+          item.funcionarioId === funcionario.id
+          && item.data === domingo.toISOString().slice(0, 10)
+          && item.tipo === "TRABALHO",
+        ),
+      );
+      if (domingoDisponivel) {
+        const indiceItem = itens.findIndex((item) =>
+          item.funcionarioId === funcionario.id
+          && item.data === domingoDisponivel.toISOString().slice(0, 10),
+        );
+        if (indiceItem >= 0) {
+          itens[indiceItem] = {
+            ...itens[indiceItem],
+            tipo: "FOLGA",
+            entrada: null,
+            saida: null,
+            intervalo: null,
+            minutos: 0,
+          };
+        }
+      }
+    }
+  }
+
+  const cobertura = operacaoSimulada
+    ? dias
+        .filter((dia) => diasAbertos.includes(diaSemanaDaData(dia)))
+        .map((dia) => {
+          const data = dia.toISOString().slice(0, 10);
+          const escalados = itens.filter((item) => item.data === data && item.tipo === "TRABALHO").length;
+          return {
+            diaSemana: diaSemanaDaData(dia),
+            data,
+            escalados,
+            minimo: 1,
+            faltam: Math.max(0, 1 - escalados),
+          };
+        })
+    : [];
+  const diasSemCobertura = cobertura.filter((dia) => dia.faltam > 0);
+  const diaFluxoBaixo = operacaoSimulada
+    ? operacaoSimulada.diasAbertos.find((dia) => operacaoSimulada.fluxoPorDia[dia] === "BAIXO")
+      ?? piorDiaAberto(operacaoSimulada)
+    : null;
+  const diaParaAbrir = operacaoSimulada ? melhorDiaFechado(operacaoSimulada) : null;
+  const sugestoes: SugestaoOperacional[] = [];
+
+  if (diasSemCobertura.length > 0) {
+    const faltaMaxima = Math.max(...diasSemCobertura.map((dia) => dia.faltam));
+    sugestoes.push(
+      { tipo: "CONTRATACAO", quantidade: faltaMaxima, descricao: `Simular a contratação de ${faltaMaxima} funcionário(s) para cobrir os dias com falta de pessoal.` },
+      { tipo: "FREELANCER", quantidade: faltaMaxima, descricao: `Simular ${faltaMaxima} freelancer(s) para cobrir os dias com falta de pessoal.` },
+    );
+    if (diaFluxoBaixo && operacaoSimulada && diasAbertos.length > 1) {
+      sugestoes.push({
+        tipo: "FECHAR_DIA",
+        diaSemana: diaFluxoBaixo,
+        fluxo: operacaoSimulada.fluxoPorDia[diaFluxoBaixo].toLocaleLowerCase("pt-BR"),
+        descricao: `Simular o fechamento de ${diaFluxoBaixo.toLocaleLowerCase("pt-BR")}, dia de menor fluxo informado.`,
+      });
+    }
+    if (diaParaAbrir && operacaoSimulada) {
+      sugestoes.push({
+        tipo: "ABRIR_DIA",
+        diaSemana: diaParaAbrir,
+        fluxo: operacaoSimulada.fluxoPorDia[diaParaAbrir].toLocaleLowerCase("pt-BR"),
+        descricao: `Simular a abertura de ${diaParaAbrir.toLocaleLowerCase("pt-BR")}.`,
+      });
     }
   }
 
@@ -257,8 +481,15 @@ export function gerarEscala(
   return {
     valido: true,
     itens,
-    resumo: `Escala ${preferencias.modelo} gerada para ${funcionarios.length} funcionário(s).`,
+    resumo: `Escala ${preferencias.modelo} gerada para ${funcionariosComSimulacao.length} funcionário(s).`,
     avisos,
     modeloRecomendado: preferencias.modelo === "6X1" ? "5X2" : null,
+    cobertura,
+    sugestoes,
+    requerAjuste: diasSemCobertura.length > 0,
+    funcionariosSimulados: funcionariosComSimulacao.filter((funcionario) =>
+      funcionario.tipoVinculo === "CONTRATACAO_SIMULADA"
+      || funcionario.tipoVinculo === "FREELANCER_SIMULADO",
+    ),
   };
 }

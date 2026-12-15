@@ -25,7 +25,11 @@ O `npm run build` gera novamente o Prisma Client antes de compilar; configure `D
 
 ## Uso como visitante
 
-- Cadastre funcionários manualmente ou importe o modelo CSV. A importação mostra erros por linha e só adiciona os registros após confirmação.
+- Informe os dias em que o estabelecimento abre, os horários gerais ou por dia e o fluxo por dia da semana, semana do calendário e mês. Campos de fluxo podem ficar como “Não informado”.
+- A escala mostra se há pelo menos um funcionário em cada dia aberto. Quando faltar cobertura, é possível simular contratação, freelancer, fechamento de um dia de baixo fluxo ou abertura de um dia adicional; a confirmação fica bloqueada enquanto houver falta.
+- É possível cadastrar funcionários individualmente ou informar apenas a quantidade e a carga horária semanal. Funcionários sem idade informada não recebem turno noturno.
+- A escala garante ao menos um domingo de folga mensal por funcionário. Para contas com escala no mês anterior, o gestor pode manter o padrão de folgas ou refazê-lo.
+- Cadastre funcionários individualmente ou importe o modelo CSV; a importação mostra erros por linha e só adiciona os registros após confirmação.
 - O servidor valida os dados e gera uma prévia mensal. A prévia não consome cota; a confirmação sim.
 - Visitantes têm até 3 confirmações por 365 dias. Os registros de uso pseudonimizados são mantidos para aplicar essa cota; dados de empresa e funcionários não são persistidos até o cadastro.
 - Ao criar conta, a empresa e o quadro de funcionários são salvos, e as gerações anônimas recentes são associadas à empresa. A conta FREE libera uma geração adicional uma única vez, além da cota de 3 por 365 dias.

@@ -49,6 +49,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       fluxoSemanal: usuario.empresa.fluxoSemanal,
       fluxoMensal: usuario.empresa.fluxoMensal,
       fuso: usuario.empresa.fuso,
+      diasAbertos: usuario.empresa.diasAbertos,
+      horariosFuncionamento: usuario.empresa.horariosFuncionamento,
+      fluxoPorDia: usuario.empresa.fluxoPorDia,
+      fluxoPorSemana: usuario.empresa.fluxoPorSemana,
+      fluxoPorMes: usuario.empresa.fluxoPorMes,
     },
     funcionarios: usuario.empresa.funcionarios.map((funcionario) => ({
       id: funcionario.id,
@@ -59,6 +64,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       contato: funcionario.contato,
       tempoEmpresaMeses: funcionario.tempoEmpresaMeses,
       senioridade: funcionario.senioridade,
+      tipoVinculo: funcionario.tipoVinculo,
     })),
   });
 }

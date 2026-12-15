@@ -1,5 +1,6 @@
 import { parse } from "csv-parse/sync";
 import { z } from "zod";
+import { diasDaSemana, operacaoSchema } from "./operacao";
 
 const senioridadeSchema = z.enum(["JUNIOR", "PLENO", "SENIOR"]);
 
@@ -14,6 +15,22 @@ export const funcionarioCadastroSchema = z.object({
 });
 
 export type FuncionarioCadastro = z.infer<typeof funcionarioCadastroSchema>;
+
+export const funcionarioEscalaEntradaSchema = z.object({
+  id: z.string().min(1).optional(),
+  nome: z.string().trim().min(1, "Informe o nome.").max(160),
+  cargaHorariaSemanal: z.number().finite().gt(0).max(168),
+  funcao: z.string().trim().min(1).max(160).nullable(),
+  idade: z.number().int().min(0).max(120).nullable(),
+  contato: z.string().trim().max(200).nullable(),
+  tempoEmpresaMeses: z.number().int().min(0).max(1200).nullable(),
+  senioridade: senioridadeSchema.nullable(),
+  tipoVinculo: z.enum(["EFETIVO", "CONTRATACAO_SIMULADA", "FREELANCER_SIMULADO"]).optional(),
+  simulado: z.boolean().default(false),
+  tipoSimulacao: z.enum(["CONTRATACAO", "FREELANCER"]).nullable().optional(),
+});
+
+export type FuncionarioEscalaEntrada = z.infer<typeof funcionarioEscalaEntradaSchema>;
 
 export const empresaCadastroSchema = z.object({
   nome: z.string().trim().min(1, "Informe o nome da empresa.").max(160),
@@ -38,12 +55,23 @@ export const preferenciasCadastroSchema = z.object({
   horarioEntrada: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
   horasPorDia: z.number().finite().gt(0).max(24),
   acordoOuConvencao: z.boolean(),
+  ajuste: z.discriminatedUnion("tipo", [
+    z.object({ tipo: z.literal("NENHUM") }),
+    z.object({
+      tipo: z.enum(["CONTRATACAO", "FREELANCER"]),
+      quantidade: z.number().int().min(1).max(100),
+    }),
+    z.object({ tipo: z.literal("FECHAR_DIA"), diaSemana: z.enum(diasDaSemana) }),
+    z.object({ tipo: z.literal("ABRIR_DIA"), diaSemana: z.enum(diasDaSemana) }),
+  ]).default({ tipo: "NENHUM" }),
+  manterPadraoAnterior: z.boolean().default(false),
 });
 
 export const geracaoVisitanteSchema = z.object({
   empresa: empresaCadastroSchema,
-  funcionarios: z.array(funcionarioCadastroSchema).min(1).max(1000),
+  funcionarios: z.array(funcionarioEscalaEntradaSchema).min(1).max(1000),
   preferencias: preferenciasCadastroSchema,
+  operacao: operacaoSchema,
 }).superRefine((dados, contexto) => {
   if (dados.empresa.quantidadeFuncionarios !== dados.funcionarios.length) {
     contexto.addIssue({
@@ -60,7 +88,8 @@ export const cadastroContaSchema = z.object({
   email: z.email().trim().toLowerCase(),
   senha: z.string().min(12).max(128),
   empresa: empresaCadastroSchema,
-  funcionarios: z.array(funcionarioCadastroSchema).min(1).max(1000),
+  operacao: operacaoSchema,
+  funcionarios: z.array(funcionarioEscalaEntradaSchema).min(1).max(1000),
 }).superRefine((dados, contexto) => {
   if (dados.empresa.quantidadeFuncionarios !== dados.funcionarios.length) {
     contexto.addIssue({

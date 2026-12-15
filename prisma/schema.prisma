@@ -28,6 +28,12 @@ enum TipoEscalaItem {
   FOLGA
 }
 
+enum TipoVinculoFuncionario {
+  EFETIVO
+  CONTRATACAO_SIMULADA
+  FREELANCER_SIMULADO
+}
+
 model Empresa {
   id                    String       @id @default(cuid())
   nome                  String
@@ -36,6 +42,11 @@ model Empresa {
   fluxoSemanal          Int
   fluxoMensal           Int
   fuso                  String
+  diasAbertos           Json?
+  horariosFuncionamento Json?
+  fluxoPorDia           Json?
+  fluxoPorSemana        Json?
+  fluxoPorMes           Json?
   criadaEm              DateTime     @default(now())
   atualizadaEm          DateTime     @updatedAt
   usuarios              Usuario[]
@@ -96,13 +107,14 @@ model Funcionario {
   id                   String      @id @default(cuid())
   empresaId            String
   empresa              Empresa     @relation(fields: [empresaId], references: [id])
-  nome                 String
+  nome                 String?
   cargaHorariaSemanal  Int
-  funcao               String
-  idade                Int
-  contato              String
-  tempoEmpresaMeses    Int
-  senioridade          Senioridade
+  funcao               String?
+  idade                Int?
+  contato              String?
+  tempoEmpresaMeses    Int?
+  senioridade          Senioridade?
+  tipoVinculo          TipoVinculoFuncionario @default(EFETIVO)
   ativo                Boolean     @default(true)
   criadoEm             DateTime    @default(now())
   atualizadoEm         DateTime    @updatedAt
@@ -138,9 +150,10 @@ model EscalaItem {
   funcionarioId   String
   funcionario     Funcionario     @relation(fields: [funcionarioId], references: [id])
   nomeFuncionario String
-  funcaoFuncionario String
+  funcaoFuncionario String?
   data            DateTime      @db.Date
   tipo            TipoEscalaItem
+  tipoVinculoFuncionario TipoVinculoFuncionario @default(EFETIVO)
   entrada         String?
   saida           String?
   intervalo       Int?

@@ -4,11 +4,19 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { z } from "zod";
 import {
-  empresaCadastroSchema,
+  geracaoVisitanteSchema,
+  funcionarioEscalaEntradaSchema,
   funcionarioCadastroSchema,
-  type FuncionarioCadastro,
+  type FuncionarioEscalaEntrada,
 } from "@/domain/cadastro";
-import type { ModeloEscala } from "@/domain/geradorEscala";
+import type { AjusteOperacional, ModeloEscala } from "@/domain/geradorEscala";
+import {
+  diasDaSemana,
+  operacaoSchema,
+  type DiaSemana,
+  type NivelFluxo,
+  type Operacao,
+} from "@/domain/operacao";
 
 const csvRespostaSchema = z.object({
   funcionarios: z.array(funcionarioCadastroSchema),
@@ -26,15 +34,39 @@ const resultadoGeracaoSchema = z.object({
     saida: z.string().nullable(),
     intervalo: z.number().nullable(),
     minutos: z.number(),
+    tipoVinculoFuncionario: z.enum(["EFETIVO", "CONTRATACAO_SIMULADA", "FREELANCER_SIMULADO"]),
   })),
   resumo: z.string(),
   avisos: z.array(z.string()),
   modeloRecomendado: z.enum(["5X2"]).nullable(),
+  cobertura: z.array(z.object({
+    diaSemana: z.enum(diasDaSemana),
+    data: z.string(),
+    escalados: z.number(),
+    minimo: z.number(),
+    faltam: z.number(),
+  })),
+  sugestoes: z.array(z.discriminatedUnion("tipo", [
+    z.object({
+      tipo: z.enum(["CONTRATACAO", "FREELANCER"]),
+      quantidade: z.number(),
+      descricao: z.string(),
+    }),
+    z.object({
+      tipo: z.enum(["FECHAR_DIA", "ABRIR_DIA"]),
+      diaSemana: z.enum(diasDaSemana),
+      fluxo: z.string(),
+      descricao: z.string(),
+    }),
+  ])),
+  requerAjuste: z.boolean(),
+  funcionariosSimulados: z.array(funcionarioEscalaEntradaSchema),
 });
 
 const previewRespostaSchema = z.object({
   ok: z.literal(true),
   restanteAposConfirmacao: z.number(),
+  escalaAnteriorDisponivel: z.boolean(),
   resultado: resultadoGeracaoSchema,
 });
 
@@ -62,8 +94,13 @@ const sessaoRespostaSchema = z.object({
     fluxoSemanal: z.number(),
     fluxoMensal: z.number(),
     fuso: z.string(),
+    diasAbertos: z.unknown().nullable(),
+    horariosFuncionamento: z.unknown().nullable(),
+    fluxoPorDia: z.unknown().nullable(),
+    fluxoPorSemana: z.unknown().nullable(),
+    fluxoPorMes: z.unknown().nullable(),
   }),
-  funcionarios: z.array(funcionarioCadastroSchema.extend({ id: z.string() })),
+  funcionarios: z.array(funcionarioEscalaEntradaSchema.extend({ id: z.string() })),
 });
 
 const contaCriadaSchema = z.object({
@@ -71,7 +108,35 @@ const contaCriadaSchema = z.object({
   mensagem: z.string(),
 });
 
-const horariosPossiveis = ["06:00", "07:00", "08:00", "09:00", "14:00", "22:00"];
+const nomesDias: Record<DiaSemana, string> = {
+  SEGUNDA: "Segunda",
+  TERCA: "Terça",
+  QUARTA: "Quarta",
+  QUINTA: "Quinta",
+  SEXTA: "Sexta",
+  SABADO: "Sábado",
+  DOMINGO: "Domingo",
+};
+const niveisFluxo: { valor: NivelFluxo; rotulo: string }[] = [
+  { valor: "NAO_INFORMADO", rotulo: "Não informado" },
+  { valor: "BAIXO", rotulo: "Baixo" },
+  { valor: "MEDIO", rotulo: "Médio" },
+  { valor: "ALTO", rotulo: "Alto" },
+];
+const nomesMeses = [
+  "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
+  "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
+];
+const defaultHorario = { abertura: "08:00", fechamento: "17:00" };
+const horariosPossiveis = Array.from({ length: 48 }, (_, indice) =>
+  `${String(Math.floor(indice / 2)).padStart(2, "0")}:${indice % 2 === 0 ? "00" : "30"}`,
+);
+const defaultHorariosPorDia = Object.fromEntries(
+  diasDaSemana.map((dia) => [dia, defaultHorario]),
+) as Record<DiaSemana, { abertura: string; fechamento: string }>;
+const defaultFluxoPorDia = Object.fromEntries(
+  diasDaSemana.map((dia) => [dia, "NAO_INFORMADO"]),
+) as Record<DiaSemana, NivelFluxo>;
 const modelos: { valor: ModeloEscala; rotulo: string }[] = [
   { valor: "5X2", rotulo: "5x2 — recomendado" },
   { valor: "4X3", rotulo: "4x3" },
@@ -102,7 +167,8 @@ function erroDeResposta(valor: unknown, fallback: string): string {
   return resultado.success ? resultado.data.erro : fallback;
 }
 
-function rotuloSenioridade(senioridade: FuncionarioCadastro["senioridade"]): string {
+function rotuloSenioridade(senioridade: FuncionarioEscalaEntrada["senioridade"]): string {
+  if (!senioridade) return "Não informada";
   if (senioridade === "JUNIOR") return "Júnior";
   if (senioridade === "PLENO") return "Pleno";
   return "Sênior";
@@ -126,7 +192,17 @@ export default function Home() {
     tempoEmpresaMeses: "0",
     senioridade: "JUNIOR",
   });
-  const [funcionarios, setFuncionarios] = useState<FuncionarioCadastro[]>([]);
+  const [funcionarios, setFuncionarios] = useState<FuncionarioEscalaEntrada[]>([]);
+  const [modoFuncionario, setModoFuncionario] = useState<"INDIVIDUAL" | "QUANTIDADE">("INDIVIDUAL");
+  const [quantidadeGenerica, setQuantidadeGenerica] = useState("1");
+  const [cargaHorariaGenerica, setCargaHorariaGenerica] = useState("40");
+  const [diasAbertos, setDiasAbertos] = useState<DiaSemana[]>([]);
+  const [modoHorario, setModoHorario] = useState<"GERAL" | "POR_DIA">("GERAL");
+  const [horarioGeral, setHorarioGeral] = useState(defaultHorario);
+  const [horariosPorDia, setHorariosPorDia] = useState(defaultHorariosPorDia);
+  const [fluxoPorDia, setFluxoPorDia] = useState(defaultFluxoPorDia);
+  const [fluxoPorSemana, setFluxoPorSemana] = useState<NivelFluxo[]>(Array(6).fill("NAO_INFORMADO"));
+  const [fluxoPorMes, setFluxoPorMes] = useState<NivelFluxo[]>(Array(12).fill("NAO_INFORMADO"));
   const [mesAno, setMesAno] = useState(`${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, "0")}`);
   const [modelo, setModelo] = useState<ModeloEscala>("5X2");
   const [horarioEntrada, setHorarioEntrada] = useState("08:00");
@@ -137,7 +213,7 @@ export default function Home() {
   const [emailCadastro, setEmailCadastro] = useState("");
   const [senhaCadastro, setSenhaCadastro] = useState("");
   const [csvErros, setCsvErros] = useState<{ linha: number; mensagem: string }[]>([]);
-  const [csvFuncionarios, setCsvFuncionarios] = useState<FuncionarioCadastro[]>([]);
+  const [csvFuncionarios, setCsvFuncionarios] = useState<z.infer<typeof funcionarioCadastroSchema>[]>([]);
   const [carregandoCsv, setCarregandoCsv] = useState(false);
   const [gerando, setGerando] = useState(false);
   const [resultado, setResultado] = useState<z.infer<typeof resultadoGeracaoSchema> | null>(null);
@@ -145,7 +221,44 @@ export default function Home() {
   const [geracoesRestantes, setGeracoesRestantes] = useState<number | null>(null);
   const [escalaSalva, setEscalaSalva] = useState(false);
   const [usuarioAutenticado, setUsuarioAutenticado] = useState(false);
+  const [escalaAnteriorDisponivel, setEscalaAnteriorDisponivel] = useState(false);
+  const [manterPadraoAnterior, setManterPadraoAnterior] = useState(false);
+  const [ajuste, setAjuste] = useState<AjusteOperacional>({ tipo: "NENHUM" });
   const [paginaItens, setPaginaItens] = useState(0);
+
+  function operacaoAtual(): Operacao {
+    const horarios = Object.fromEntries(diasDaSemana.map((dia) => [
+      dia,
+      modoHorario === "GERAL" ? horarioGeral : horariosPorDia[dia],
+    ])) as Operacao["horariosPorDia"];
+
+    return operacaoSchema.parse({
+      diasAbertos,
+      horariosPorDia: horarios,
+      fluxoPorDia,
+      fluxoPorSemana,
+      fluxoPorMes,
+    });
+  }
+
+  function selecionarSugestao(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): void {
+    if ("quantidade" in sugestao) {
+      setAjuste({ tipo: sugestao.tipo, quantidade: sugestao.quantidade });
+      return;
+    }
+    setAjuste({ tipo: sugestao.tipo, diaSemana: sugestao.diaSemana });
+  }
+
+  function sugestaoSelecionada(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): boolean {
+    if ("quantidade" in sugestao) {
+      return "quantidade" in ajuste
+        && ajuste.tipo === sugestao.tipo
+        && ajuste.quantidade === sugestao.quantidade;
+    }
+    return "diaSemana" in ajuste
+      && ajuste.tipo === sugestao.tipo
+      && ajuste.diaSemana === sugestao.diaSemana;
+  }
 
   useEffect(() => {
     let ativo = true;
@@ -165,6 +278,21 @@ export default function Home() {
           fuso: dados.data.empresa.fuso,
         });
         setFuncionarios(dados.data.funcionarios);
+        const operacao = operacaoSchema.safeParse({
+          diasAbertos: dados.data.empresa.diasAbertos,
+          horariosPorDia: dados.data.empresa.horariosFuncionamento,
+          fluxoPorDia: dados.data.empresa.fluxoPorDia,
+          fluxoPorSemana: dados.data.empresa.fluxoPorSemana,
+          fluxoPorMes: dados.data.empresa.fluxoPorMes,
+        });
+        if (operacao.success) {
+          setDiasAbertos(operacao.data.diasAbertos);
+          setHorariosPorDia(operacao.data.horariosPorDia);
+          setFluxoPorDia(operacao.data.fluxoPorDia);
+          setFluxoPorSemana(operacao.data.fluxoPorSemana);
+          setFluxoPorMes(operacao.data.fluxoPorMes);
+          setModoHorario("POR_DIA");
+        }
       } catch {
         if (ativo) setUsuarioAutenticado(false);
       }
@@ -193,8 +321,40 @@ export default function Home() {
       return;
     }
 
-    setFuncionarios((atuais) => [...atuais, validacao.data]);
+    setFuncionarios((atuais) => [...atuais, { ...validacao.data, simulado: false }]);
+    setModoFuncionario("INDIVIDUAL");
     setRascunho((atual) => ({ ...atual, nome: "", funcao: "", contato: "" }));
+    setResultado(null);
+    setConfirmada(false);
+    setEscalaSalva(false);
+  }
+
+  function aplicarQuantidadeGenerica(): void {
+    const quantidade = Number(quantidadeGenerica);
+    const carga = Number(cargaHorariaGenerica);
+    if (!Number.isInteger(quantidade) || quantidade < 1 || quantidade > 1000) {
+      setErro("Informe uma quantidade entre 1 e 1000 funcionários.");
+      return;
+    }
+
+    if (!Number.isFinite(carga) || carga <= 0 || carga > 168) {
+      setErro("Informe uma carga horária semanal válida.");
+      return;
+    }
+
+    setErro("");
+    setModoFuncionario("QUANTIDADE");
+    setFuncionarios(Array.from({ length: quantidade }, (_, indice) => ({
+      nome: `Funcionário ${indice + 1}`,
+      cargaHorariaSemanal: carga,
+      funcao: null,
+      idade: null,
+      contato: null,
+      tempoEmpresaMeses: null,
+      senioridade: null,
+      tipoVinculo: "EFETIVO" as const,
+      simulado: false,
+    })));
     setResultado(null);
     setConfirmada(false);
     setEscalaSalva(false);
@@ -241,12 +401,49 @@ export default function Home() {
 
   function confirmarImportacaoCsv(): void {
     if (csvErros.length > 0 || csvFuncionarios.length === 0) return;
-    setFuncionarios((atuais) => [...atuais, ...csvFuncionarios]);
+    setFuncionarios((atuais) => [...atuais, ...csvFuncionarios.map((funcionario) => ({
+      ...funcionario,
+      simulado: false,
+    }))]);
+    setModoFuncionario("INDIVIDUAL");
     setCsvFuncionarios([]);
     setCsvErros([]);
     setResultado(null);
     setConfirmada(false);
     setEscalaSalva(false);
+  }
+
+  function dadosGeracaoAtual() {
+    const partesData = mesAno.split("-");
+    const dados = geracaoVisitanteSchema.safeParse({
+      empresa: {
+        nome: empresa.nome,
+        quantidadeFuncionarios: funcionarios.length,
+        fluxoDiario: 0,
+        fluxoSemanal: 0,
+        fluxoMensal: 0,
+        fuso: empresa.fuso,
+      },
+      funcionarios,
+      preferencias: {
+        mes: Number(partesData[1]),
+        ano: Number(partesData[0]),
+        modelo,
+        horarioEntrada,
+        horasPorDia: Number(horasPorDia),
+        acordoOuConvencao: acordo,
+        ajuste,
+        manterPadraoAnterior,
+      },
+      operacao: operacaoAtual(),
+    });
+
+    if (!dados.success) {
+      setErro(dados.error.issues.map((problema) => problema.message).join(" "));
+      return null;
+    }
+
+    return dados.data;
   }
 
   async function gerarPrevia(): Promise<void> {
@@ -255,43 +452,20 @@ export default function Home() {
     setConfirmada(false);
     setEscalaSalva(false);
 
-    const partesData = mesAno.split("-");
-    const validacaoEmpresa = empresaCadastroSchema.safeParse({
-      nome: empresa.nome,
-      quantidadeFuncionarios: funcionarios.length,
-      fluxoDiario: Number(empresa.fluxoDiario),
-      fluxoSemanal: Number(empresa.fluxoSemanal),
-      fluxoMensal: Number(empresa.fluxoMensal),
-      fuso: empresa.fuso,
-    });
-
-    if (!validacaoEmpresa.success) {
-      setErro(validacaoEmpresa.error.issues.map((problema) => problema.message).join(" "));
-      return;
-    }
-
     if (funcionarios.length === 0) {
       setErro("Cadastre ou importe pelo menos um funcionário.");
       return;
     }
+
+    const dados = dadosGeracaoAtual();
+    if (!dados) return;
 
     setGerando(true);
     try {
       const resposta = await fetch("/api/visitor/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          empresa: validacaoEmpresa.data,
-          funcionarios,
-          preferencias: {
-            mes: Number(partesData[1]),
-            ano: Number(partesData[0]),
-            modelo,
-            horarioEntrada,
-            horasPorDia: Number(horasPorDia),
-            acordoOuConvencao: acordo,
-          },
-        }),
+        body: JSON.stringify(dados),
       });
       const corpo: unknown = await resposta.json();
       const previa = previewRespostaSchema.safeParse(corpo);
@@ -310,6 +484,7 @@ export default function Home() {
       }
 
       setResultado(previa.data.resultado);
+      setEscalaAnteriorDisponivel(previa.data.escalaAnteriorDisponivel);
       setErroCadastro(false);
     } catch {
       setErro("Não foi possível gerar a prévia. Verifique a conexão e tente novamente.");
@@ -320,31 +495,19 @@ export default function Home() {
 
   async function confirmarGeracao(): Promise<void> {
     setErro("");
+    if (resultado?.requerAjuste) {
+      setErro("A prévia ainda tem dias sem cobertura mínima. Simule uma das sugestões antes de confirmar.");
+      return;
+    }
+
+    const dados = dadosGeracaoAtual();
+    if (!dados) return;
     setGerando(true);
     try {
-      const partesData = mesAno.split("-");
       const resposta = await fetch("/api/visitor/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          empresa: {
-            nome: empresa.nome,
-            quantidadeFuncionarios: funcionarios.length,
-            fluxoDiario: Number(empresa.fluxoDiario),
-            fluxoSemanal: Number(empresa.fluxoSemanal),
-            fluxoMensal: Number(empresa.fluxoMensal),
-            fuso: empresa.fuso,
-          },
-          funcionarios,
-          preferencias: {
-            mes: Number(partesData[1]),
-            ano: Number(partesData[0]),
-            modelo,
-            horarioEntrada,
-            horasPorDia: Number(horasPorDia),
-            acordoOuConvencao: acordo,
-          },
-        }),
+        body: JSON.stringify(dados),
       });
       const corpo: unknown = await resposta.json();
       const validacao = confirmacaoRespostaSchema.safeParse(corpo);
@@ -367,6 +530,15 @@ export default function Home() {
 
   async function criarCadastro(): Promise<void> {
     setErro("");
+    let operacao: Operacao;
+    try {
+      operacao = operacaoAtual();
+    } catch (falha: unknown) {
+      setErro(falha instanceof z.ZodError
+        ? falha.issues.map((problema) => problema.message).join(" ")
+        : "Confira os dias e horários de funcionamento.");
+      return;
+    }
     setGerando(true);
     try {
       const resposta = await fetch("/api/conta", {
@@ -384,6 +556,7 @@ export default function Home() {
             fuso: empresa.fuso,
           },
           funcionarios,
+          operacao,
         }),
       });
       const corpo: unknown = await resposta.json();
@@ -474,7 +647,172 @@ export default function Home() {
         </section>
 
         <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-          <h2 className="text-2xl font-bold">2. Funcionários</h2>
+          <h2 className="text-2xl font-bold">2. Dias, horários e fluxo de funcionamento</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Selecione os dias abertos. Informe o fluxo por dia da semana, semana de calendário e mês; quando não souber, mantenha “Não informado”.
+          </p>
+          <fieldset className="mt-5">
+            <legend className="text-sm font-semibold">Dias da semana em que abre</legend>
+            <div className="mt-2 flex flex-wrap gap-3">
+              {diasDaSemana.map((dia) => (
+                <label key={dia} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                  <input type="checkbox" checked={diasAbertos.includes(dia)}
+                    onChange={() => setDiasAbertos((atuais) =>
+                      atuais.includes(dia) ? atuais.filter((atual) => atual !== dia) : [...atuais, dia],
+                    )} />
+                  {nomesDias[dia]}
+                </label>
+              ))}
+            </div>
+            <p className="mt-2 text-sm font-medium text-emerald-900">
+              Aberto {diasAbertos.length} dia(s) por semana.
+            </p>
+          </fieldset>
+
+          <div className="mt-5">
+            <label className="grid max-w-md gap-1 text-sm font-medium">
+              Como informar o horário de funcionamento?
+              <select className="rounded-lg border border-slate-300 px-3 py-2" value={modoHorario}
+                onChange={(event) => setModoHorario(event.target.value as typeof modoHorario)}>
+                <option value="GERAL">Mesmo horário para todos os dias selecionados</option>
+                <option value="POR_DIA">Horários diferentes por dia da semana</option>
+              </select>
+            </label>
+            {modoHorario === "GERAL" ? (
+              <div className="mt-3 grid max-w-md gap-4 sm:grid-cols-2">
+                <label className="grid gap-1 text-sm font-medium">
+                  Abertura
+                  <input type="time" className="rounded-lg border border-slate-300 px-3 py-2" value={horarioGeral.abertura}
+                    onChange={(event) => setHorarioGeral({ ...horarioGeral, abertura: event.target.value })} />
+                </label>
+                <label className="grid gap-1 text-sm font-medium">
+                  Fechamento
+                  <input type="time" className="rounded-lg border border-slate-300 px-3 py-2" value={horarioGeral.fechamento}
+                    onChange={(event) => setHorarioGeral({ ...horarioGeral, fechamento: event.target.value })} />
+                </label>
+              </div>
+            ) : (
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {diasAbertos.map((dia) => (
+                  <div key={dia} className="rounded-lg border border-slate-200 p-3">
+                    <p className="mb-2 text-sm font-semibold">{nomesDias[dia]}</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="grid gap-1 text-xs">
+                        Abertura
+                        <input type="time" className="rounded border border-slate-300 px-2 py-1.5"
+                          value={horariosPorDia[dia].abertura}
+                          onChange={(event) => setHorariosPorDia((atuais) => ({
+                            ...atuais,
+                            [dia]: { ...atuais[dia], abertura: event.target.value },
+                          }))} />
+                      </label>
+                      <label className="grid gap-1 text-xs">
+                        Fechamento
+                        <input type="time" className="rounded border border-slate-300 px-2 py-1.5"
+                          value={horariosPorDia[dia].fechamento}
+                          onChange={(event) => setHorariosPorDia((atuais) => ({
+                            ...atuais,
+                            [dia]: { ...atuais[dia], fechamento: event.target.value },
+                          }))} />
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-6 grid gap-6 lg:grid-cols-2">
+            <div>
+              <h3 className="font-bold">Fluxo por dia da semana</h3>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {diasDaSemana.map((dia) => (
+                  <label key={dia} className="flex items-center justify-between gap-2 text-sm">
+                    {nomesDias[dia]}
+                    <select className="rounded-lg border border-slate-300 px-2 py-1.5"
+                      value={fluxoPorDia[dia]}
+                      onChange={(event) => setFluxoPorDia((atual) => ({
+                        ...atual,
+                        [dia]: event.target.value as NivelFluxo,
+                      }))}>
+                      {niveisFluxo.map((nivel) => <option key={nivel.valor} value={nivel.valor}>{nivel.rotulo}</option>)}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h3 className="font-bold">Fluxo por semana do calendário (segunda a domingo)</h3>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {fluxoPorSemana.map((fluxo, indice) => (
+                  <label key={`semana-${indice}`} className="flex items-center justify-between gap-2 text-sm">
+                    Semana {indice + 1}
+                    <select className="rounded-lg border border-slate-300 px-2 py-1.5" value={fluxo}
+                      onChange={(event) => setFluxoPorSemana((atual) =>
+                        atual.map((valor, atualIndice) => atualIndice === indice ? event.target.value as NivelFluxo : valor),
+                      )}>
+                      {niveisFluxo.map((nivel) => <option key={nivel.valor} value={nivel.valor}>{nivel.rotulo}</option>)}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="lg:col-span-2">
+              <h3 className="font-bold">Fluxo por mês</h3>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {nomesMeses.map((nomeMes, indice) => (
+                  <label key={nomeMes} className="flex items-center justify-between gap-2 text-sm">
+                    {nomeMes}
+                    <select className="rounded-lg border border-slate-300 px-2 py-1.5" value={fluxoPorMes[indice]}
+                      onChange={(event) => setFluxoPorMes((atual) =>
+                        atual.map((valor, atualIndice) => atualIndice === indice ? event.target.value as NivelFluxo : valor),
+                      )}>
+                      {niveisFluxo.map((nivel) => <option key={nivel.valor} value={nivel.valor}>{nivel.rotulo}</option>)}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+          <h2 className="text-2xl font-bold">3. Funcionários</h2>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" onClick={() => setModoFuncionario("INDIVIDUAL")}
+              className={`rounded-lg px-3 py-2 text-sm font-semibold ${modoFuncionario === "INDIVIDUAL" ? "bg-emerald-800 text-white" : "bg-slate-100 text-slate-800"}`}>
+              Informar funcionários
+            </button>
+            <button type="button" onClick={() => setModoFuncionario("QUANTIDADE")}
+              className={`rounded-lg px-3 py-2 text-sm font-semibold ${modoFuncionario === "QUANTIDADE" ? "bg-emerald-800 text-white" : "bg-slate-100 text-slate-800"}`}>
+              Informar somente quantidade
+            </button>
+          </div>
+          {modoFuncionario === "QUANTIDADE" ? (
+            <div className="mt-4 rounded-xl border border-slate-200 p-4">
+              <p className="text-sm text-slate-700">
+                As vagas serão identificadas como “Funcionário 1”, “Funcionário 2” etc. Como a idade não foi informada,
+                o sistema não atribuirá horário noturno a essas vagas. Informe uma carga horária semanal comum para elas.
+              </p>
+              <div className="mt-4 grid max-w-lg gap-4 sm:grid-cols-2">
+                <label className="grid gap-1 text-sm font-medium">
+                  Quantidade de funcionários
+                  <input type="number" min="1" max="1000" className="rounded-lg border border-slate-300 px-3 py-2"
+                    value={quantidadeGenerica} onChange={(event) => setQuantidadeGenerica(event.target.value)} />
+                </label>
+                <label className="grid gap-1 text-sm font-medium">
+                  Carga horária semanal por funcionário
+                  <input type="number" min="1" max="168" className="rounded-lg border border-slate-300 px-3 py-2"
+                    value={cargaHorariaGenerica} onChange={(event) => setCargaHorariaGenerica(event.target.value)} />
+                </label>
+              </div>
+              <button type="button" onClick={aplicarQuantidadeGenerica}
+                className="mt-4 rounded-lg bg-emerald-800 px-4 py-2.5 font-bold text-white">
+                Usar esta quantidade
+              </button>
+            </div>
+          ) : (
+          <>
           <form onSubmit={adicionarFuncionario} className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <label className="grid gap-1 text-sm font-medium">
               Nome
@@ -563,7 +901,7 @@ export default function Home() {
                   {funcionarios.map((funcionario, indice) => (
                     <tr key={`${funcionario.nome}-${indice}`} className="border-b last:border-0">
                       <td className="py-2">{funcionario.nome}</td>
-                      <td>{funcionario.funcao}</td>
+                      <td>{funcionario.funcao ?? "Não informada"}</td>
                       <td>{funcionario.cargaHorariaSemanal} h</td>
                       <td>{rotuloSenioridade(funcionario.senioridade)}</td>
                       <td className="text-right">
@@ -577,15 +915,23 @@ export default function Home() {
               </table>
             </div>
           )}
+          </>
+          )}
         </section>
 
         <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-          <h2 className="text-2xl font-bold">3. Preferências da escala</h2>
+          <h2 className="text-2xl font-bold">4. Preferências da escala</h2>
           <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <label className="grid gap-1 text-sm font-medium">
               Mês da escala
               <input type="month" className="rounded-lg border border-slate-300 px-3 py-2" value={mesAno}
-                onChange={(event) => setMesAno(event.target.value)} />
+                onChange={(event) => {
+                  setMesAno(event.target.value);
+                  setResultado(null);
+                  setEscalaAnteriorDisponivel(false);
+                  setManterPadraoAnterior(false);
+                  setAjuste({ tipo: "NENHUM" });
+                }} />
             </label>
             <label className="grid gap-1 text-sm font-medium">
               Modelo
@@ -612,6 +958,16 @@ export default function Home() {
             <span>Declaro que há acordo ou convenção coletiva para jornada superior a 8 horas por dia ou para o regime especial escolhido.</span>
           </label>
           <p className="mt-3 text-sm text-slate-600">Confira a escala com sua convenção coletiva e seu contador ou advogado.</p>
+          {usuarioAutenticado && escalaAnteriorDisponivel && (
+            <label className="mt-4 flex max-w-2xl items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm">
+              <input type="checkbox" className="mt-1" checked={manterPadraoAnterior}
+                onChange={(event) => setManterPadraoAnterior(event.target.checked)} />
+              <span>
+                Manter o padrão de dias de trabalho e folga da escala do mês anterior. Desmarque para refazer.
+                As datas e regras de jornada do mês escolhido serão recalculadas.
+              </span>
+            </label>
+          )}
           <button type="button" disabled={gerando} onClick={() => void gerarPrevia()}
             className="mt-5 rounded-lg bg-emerald-800 px-5 py-3 font-bold text-white hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-60">
             {gerando ? "Gerando..." : "Gerar prévia"}
@@ -652,7 +1008,7 @@ export default function Home() {
                 <p className="mt-1 text-slate-600">{resultado.resumo} {itens.length} registros no mês.</p>
               </div>
               {!confirmada ? (
-                <button type="button" disabled={gerando} onClick={() => void confirmarGeracao()}
+                <button type="button" disabled={gerando || resultado.requerAjuste} onClick={() => void confirmarGeracao()}
                   className="rounded-lg bg-amber-500 px-4 py-2.5 font-bold text-amber-950 hover:bg-amber-400 disabled:opacity-60">
                   {gerando ? "Confirmando..." : "Confirmar geração"}
                 </button>
@@ -671,6 +1027,60 @@ export default function Home() {
               <a href="/escalas" className="mt-4 inline-block text-sm font-bold text-emerald-800 underline">
                 Abrir a escala salva no calendário
               </a>
+            )}
+            {resultado.cobertura.length > 0 && (
+              <div className={`mt-4 rounded-lg p-3 text-sm ${resultado.requerAjuste ? "bg-red-50 text-red-950" : "bg-emerald-50 text-emerald-950"}`}>
+                <h3 className="font-bold">
+                  {resultado.requerAjuste
+                    ? "Falta cobertura em alguns dias (mínimo: 1 funcionário por dia aberto)"
+                    : "Cobertura mínima atendida: há pelo menos 1 funcionário em cada dia aberto"}
+                </h3>
+                {resultado.requerAjuste && (
+                  <ul className="mt-2 list-inside list-disc">
+                    {resultado.cobertura.filter((dia) => dia.faltam > 0).map((dia) => (
+                      <li key={dia.data}>{nomesDias[dia.diaSemana]}, {dia.data}: faltam {dia.faltam}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            {resultado.requerAjuste && resultado.sugestoes.length > 0 && (
+              <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
+                <h3 className="font-bold text-amber-950">Escolha uma alternativa para simular</h3>
+                <p className="mt-1 text-sm text-amber-900">
+                  A escala não será alterada até você selecionar uma proposta e gerar uma nova prévia.
+                </p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {resultado.sugestoes.map((sugestao, indice) => (
+                    <button key={`${sugestao.tipo}-${indice}`} type="button"
+                      onClick={() => selecionarSugestao(sugestao)}
+                      className={`rounded-lg border p-3 text-left text-sm ${
+                        sugestaoSelecionada(sugestao)
+                          ? "border-emerald-700 bg-white ring-2 ring-emerald-700"
+                          : "border-amber-300 bg-white hover:border-amber-500"
+                      }`}>
+                      <span className="font-semibold">{sugestao.descricao}</span>
+                      {"diaSemana" in sugestao && (
+                        <span className="mt-1 block text-xs text-slate-600">
+                          Fluxo do dia: {sugestao.fluxo}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                {ajuste.tipo !== "NENHUM" && (
+                  <button type="button" disabled={gerando} onClick={() => void gerarPrevia()}
+                    className="mt-3 rounded-lg bg-emerald-800 px-4 py-2 font-bold text-white disabled:opacity-50">
+                    Simular alternativa escolhida
+                  </button>
+                )}
+              </div>
+            )}
+            {resultado.funcionariosSimulados.length > 0 && (
+              <p className="mt-3 rounded-lg bg-sky-50 p-3 text-sm text-sky-950">
+                Esta simulação inclui {resultado.funcionariosSimulados.length} vaga(s) de contratação/freelancer. Ao confirmar,
+                elas serão registradas como simuladas, sem dados pessoais.
+              </p>
             )}
             <ul className="mt-4 list-inside list-disc space-y-1 text-sm text-slate-700">
               {resultado.avisos.map((aviso, indice) => <li key={`${indice}-${aviso}`}>{aviso}</li>)}

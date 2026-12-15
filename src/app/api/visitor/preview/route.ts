@@ -6,6 +6,7 @@ import { cotaFreeAposCadastro, cotaVisitante } from "@/domain/cotas";
 import { prisma } from "@/lib/prisma";
 import { lerJsonLimitado } from "@/lib/request";
 import { lerSessao } from "@/lib/sessao";
+import { obterPadraoFolgasAnterior, temEscalaAnterior } from "@/lib/padraoEscala";
 import {
   definirCookieVisitante,
   identidadeVisitante,
@@ -74,11 +75,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const funcionarios: FuncionarioEscala[] = contaAtiva
     ? contaAtiva.empresa.funcionarios.map((funcionario) => ({
         id: funcionario.id,
-        nome: funcionario.nome,
+        nome: funcionario.nome ?? `Funcionário ${funcionario.id.slice(0, 6)}`,
         funcao: funcionario.funcao,
         idade: funcionario.idade,
         cargaHorariaSemanal: funcionario.cargaHorariaSemanal,
         senioridade: funcionario.senioridade,
+        tipoVinculo: funcionario.tipoVinculo,
       }))
     : entrada.data.funcionarios.map((funcionario, indice) => ({
         id: `visitante-${indice}`,
@@ -107,7 +109,26 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const resultado = gerarEscala(funcionarios, entrada.data.preferencias);
+  const escalaAnteriorDisponivel = contaAtiva
+    ? await temEscalaAnterior(
+        contaAtiva.empresaId,
+        entrada.data.preferencias.ano,
+        entrada.data.preferencias.mes,
+      )
+    : false;
+  const padraoFolgasAnterior =
+    contaAtiva && entrada.data.preferencias.manterPadraoAnterior
+      ? await obterPadraoFolgasAnterior(
+          contaAtiva.empresaId,
+          entrada.data.preferencias.ano,
+          entrada.data.preferencias.mes,
+        )
+      : undefined;
+  const resultado = gerarEscala(
+    funcionarios,
+    { ...entrada.data.preferencias, padraoFolgasAnterior: padraoFolgasAnterior ?? undefined },
+    entrada.data.operacao,
+  );
 
   if (!resultado.valido) {
     return definirCookieVisitante(
@@ -120,6 +141,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     NextResponse.json({
       ok: true,
       restanteAposConfirmacao: cota.restantes - 1,
+      escalaAnteriorDisponivel,
       resultado,
     }),
     identidade,

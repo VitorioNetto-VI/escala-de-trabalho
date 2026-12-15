@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { gerarEscala } from "./geradorEscala";
+import type { Operacao } from "./operacao";
 
 const funcionario = {
   id: "func-1",
@@ -8,6 +9,29 @@ const funcionario = {
   idade: 30,
   cargaHorariaSemanal: 40,
   senioridade: "PLENO" as const,
+};
+const operacao: Operacao = {
+  diasAbertos: ["SEGUNDA"],
+  horariosPorDia: {
+    SEGUNDA: { abertura: "08:00", fechamento: "17:00" },
+    TERCA: { abertura: "08:00", fechamento: "17:00" },
+    QUARTA: { abertura: "08:00", fechamento: "17:00" },
+    QUINTA: { abertura: "08:00", fechamento: "17:00" },
+    SEXTA: { abertura: "08:00", fechamento: "17:00" },
+    SABADO: { abertura: "08:00", fechamento: "17:00" },
+    DOMINGO: { abertura: "08:00", fechamento: "17:00" },
+  },
+  fluxoPorDia: {
+    SEGUNDA: "BAIXO",
+    TERCA: "NAO_INFORMADO",
+    QUARTA: "NAO_INFORMADO",
+    QUINTA: "NAO_INFORMADO",
+    SEXTA: "NAO_INFORMADO",
+    SABADO: "NAO_INFORMADO",
+    DOMINGO: "NAO_INFORMADO",
+  },
+  fluxoPorSemana: Array(6).fill("NAO_INFORMADO"),
+  fluxoPorMes: Array(12).fill("NAO_INFORMADO"),
 };
 
 describe("gerador de escala", () => {
@@ -28,8 +52,73 @@ describe("gerador de escala", () => {
     }
   });
 
-  it("gera 6x1 quando escolhido, recomenda 5x2 e exibe alerta após 16/12/2026", () => {
+  it("identifica dias sem cobertura e simula contratação para resolver a falta", () => {
+    const preferencias = {
+      mes: 2,
+      ano: 2027,
+      modelo: "5X2" as const,
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    };
+    const previa = gerarEscala([funcionario], preferencias, operacao);
+
+    expect(previa.valido).toBe(true);
+    if (!previa.valido) return;
+    expect(previa.requerAjuste).toBe(true);
+    expect(previa.sugestoes.some((sugestao) => sugestao.tipo === "CONTRATACAO")).toBe(true);
+    expect(previa.sugestoes.some((sugestao) => sugestao.tipo === "FECHAR_DIA")).toBe(false);
+
+    const simulacao = gerarEscala([funcionario], {
+      ...preferencias,
+      ajuste: { tipo: "CONTRATACAO", quantidade: 1 },
+    }, operacao);
+    expect(simulacao.valido).toBe(true);
+    if (simulacao.valido) {
+      expect(simulacao.requerAjuste).toBe(false);
+      expect(simulacao.funcionariosSimulados).toHaveLength(1);
+      expect(simulacao.funcionariosSimulados[0].tipoVinculo).toBe("CONTRATACAO_SIMULADA");
+    }
+  });
+
+  it("garante ao menos um domingo de folga no mês para cada funcionário", () => {
     const resultado = gerarEscala([funcionario], {
+      mes: 2,
+      ano: 2027,
+      modelo: "5X2",
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    });
+
+    expect(resultado.valido).toBe(true);
+    if (resultado.valido) {
+      expect(resultado.itens.some((item) =>
+        item.funcionarioId === funcionario.id
+        && new Date(`${item.data}T00:00:00.000Z`).getUTCDay() === 0
+        && item.tipo === "FOLGA",
+      )).toBe(true);
+    }
+  });
+
+  it("não excede a carga horária semanal informada", () => {
+    const resultado = gerarEscala([{ ...funcionario, cargaHorariaSemanal: 36 }], {
+      mes: 2,
+      ano: 2027,
+      modelo: "5X2",
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    });
+
+    expect(resultado.valido).toBe(false);
+    if (!resultado.valido) {
+      expect(resultado.motivo).toContain("carga horária semanal informada de 36 horas");
+    }
+  });
+
+  it("gera 6x1 quando escolhido, recomenda 5x2 e exibe alerta após 16/12/2026", () => {
+    const resultado = gerarEscala([{ ...funcionario, cargaHorariaSemanal: 44 }], {
       mes: 12,
       ano: 2026,
       modelo: "6X1",
