@@ -242,11 +242,14 @@ export default function Home() {
   }
 
   function selecionarSugestao(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): void {
+    let novoAjuste: AjusteOperacional;
     if ("quantidade" in sugestao) {
-      setAjuste({ tipo: sugestao.tipo, quantidade: sugestao.quantidade });
-      return;
+      novoAjuste = { tipo: sugestao.tipo, quantidade: sugestao.quantidade };
+    } else {
+      novoAjuste = { tipo: sugestao.tipo, diaSemana: sugestao.diaSemana };
     }
-    setAjuste({ tipo: sugestao.tipo, diaSemana: sugestao.diaSemana });
+    setAjuste(novoAjuste);
+    void gerarPrevia(novoAjuste);
   }
 
   function sugestaoSelecionada(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): boolean {
@@ -413,7 +416,7 @@ export default function Home() {
     setEscalaSalva(false);
   }
 
-  function dadosGeracaoAtual() {
+  function dadosGeracaoAtual(ajusteAtual: AjusteOperacional = ajuste) {
     const partesData = mesAno.split("-");
     const dados = geracaoVisitanteSchema.safeParse({
       empresa: {
@@ -432,7 +435,7 @@ export default function Home() {
         horarioEntrada,
         horasPorDia: Number(horasPorDia),
         acordoOuConvencao: acordo,
-        ajuste,
+        ajuste: ajusteAtual,
         manterPadraoAnterior,
       },
       operacao: operacaoAtual(),
@@ -446,7 +449,7 @@ export default function Home() {
     return dados.data;
   }
 
-  async function gerarPrevia(): Promise<void> {
+  async function gerarPrevia(ajusteAtual: AjusteOperacional = ajuste): Promise<void> {
     setErro("");
     setResultado(null);
     setConfirmada(false);
@@ -457,7 +460,7 @@ export default function Home() {
       return;
     }
 
-    const dados = dadosGeracaoAtual();
+    const dados = dadosGeracaoAtual(ajusteAtual);
     if (!dados) return;
 
     setGerando(true);
@@ -1044,11 +1047,15 @@ export default function Home() {
                 )}
               </div>
             )}
-            {resultado.requerAjuste && resultado.sugestoes.length > 0 && (
+            {resultado.sugestoes.length > 0 && (
               <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
-                <h3 className="font-bold text-amber-950">Escolha uma alternativa para simular</h3>
+                <h3 className="font-bold text-amber-950">
+                  {resultado.requerAjuste
+                    ? "Alternativas testadas para corrigir a cobertura"
+                    : "Cenário adicional testado"}
+                </h3>
                 <p className="mt-1 text-sm text-amber-900">
-                  A escala não será alterada até você selecionar uma proposta e gerar uma nova prévia.
+                  Clique em uma proposta para abrir imediatamente a escala simulada. Só confirme depois de revisar o resultado.
                 </p>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                   {resultado.sugestoes.map((sugestao, indice) => (
@@ -1068,13 +1075,13 @@ export default function Home() {
                     </button>
                   ))}
                 </div>
-                {ajuste.tipo !== "NENHUM" && (
-                  <button type="button" disabled={gerando} onClick={() => void gerarPrevia()}
-                    className="mt-3 rounded-lg bg-emerald-800 px-4 py-2 font-bold text-white disabled:opacity-50">
-                    Simular alternativa escolhida
-                  </button>
-                )}
               </div>
+            )}
+            {resultado.requerAjuste && resultado.sugestoes.length === 0 && (
+              <p role="alert" className="mt-4 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+                Não encontramos uma contratação, freelancer ou fechamento de dia que resolva todas as faltas nesta escala.
+                Confira os dias abertos e a disponibilidade dos funcionários; nenhuma alternativa foi aplicada.
+              </p>
             )}
             {resultado.funcionariosSimulados.length > 0 && (
               <p className="mt-3 rounded-lg bg-sky-50 p-3 text-sm text-sky-950">

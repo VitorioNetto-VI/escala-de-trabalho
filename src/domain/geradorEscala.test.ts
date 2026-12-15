@@ -37,6 +37,15 @@ const operacaoTodosDias: Operacao = {
   ...operacao,
   diasAbertos: ["SEGUNDA", "TERCA", "QUARTA", "QUINTA", "SEXTA", "SABADO", "DOMINGO"],
 };
+const operacaoSegundaETerca: Operacao = {
+  ...operacao,
+  diasAbertos: ["SEGUNDA", "TERCA"],
+  fluxoPorDia: { ...operacao.fluxoPorDia, SEGUNDA: "MEDIO", TERCA: "BAIXO" },
+};
+const operacaoSeisDias: Operacao = {
+  ...operacaoTodosDias,
+  diasAbertos: ["SEGUNDA", "TERCA", "QUARTA", "QUINTA", "SEXTA", "SABADO"],
+};
 
 describe("gerador de escala", () => {
   it("gera um calendário mensal real com 5x2", () => {
@@ -72,6 +81,13 @@ describe("gerador de escala", () => {
     expect(previa.requerAjuste).toBe(true);
     expect(previa.sugestoes.some((sugestao) => sugestao.tipo === "CONTRATACAO")).toBe(true);
     expect(previa.sugestoes.some((sugestao) => sugestao.tipo === "FECHAR_DIA")).toBe(false);
+    for (const sugestao of previa.sugestoes) {
+      const ajuste = "quantidade" in sugestao
+        ? { tipo: sugestao.tipo, quantidade: sugestao.quantidade }
+        : { tipo: sugestao.tipo, diaSemana: sugestao.diaSemana };
+      const alternativa = gerarEscala([funcionario], { ...preferencias, ajuste }, operacao);
+      expect(alternativa.valido && !alternativa.requerAjuste).toBe(true);
+    }
 
     const simulacao = gerarEscala([funcionario], {
       ...preferencias,
@@ -137,6 +153,70 @@ describe("gerador de escala", () => {
     }, operacaoTodosDias);
 
     expect(resultado.valido).toBe(true);
+  });
+
+  it("sugere fechar um dia de baixo fluxo somente quando a simulação resolve a falta", () => {
+    const funcionarios = [funcionario, { ...funcionario, id: "func-2", nome: "Bruno" }];
+    const resultado = gerarEscala(funcionarios, {
+      mes: 2,
+      ano: 2027,
+      modelo: "5X2",
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    }, operacaoSegundaETerca);
+
+    expect(resultado.valido).toBe(true);
+    if (resultado.valido) {
+      const sugestao = resultado.sugestoes.find((item) => item.tipo === "FECHAR_DIA");
+      expect(sugestao?.tipo === "FECHAR_DIA" && sugestao.diaSemana).toBe("TERCA");
+      if (sugestao?.tipo === "FECHAR_DIA") {
+        const alternativa = gerarEscala(funcionarios, {
+          mes: 2,
+          ano: 2027,
+          modelo: "5X2",
+          horarioEntrada: "08:00",
+          horasPorDia: 8,
+          acordoOuConvencao: false,
+          ajuste: { tipo: "FECHAR_DIA", diaSemana: sugestao.diaSemana },
+        }, operacaoSegundaETerca);
+        expect(alternativa.valido && !alternativa.requerAjuste).toBe(true);
+      }
+    }
+  });
+
+  it("sugere abrir outro dia somente quando a equipe atual cobre a expansão", () => {
+    const funcionarios = Array.from({ length: 4 }, (_, indice) => ({
+      ...funcionario,
+      id: `func-${indice + 1}`,
+      nome: `Funcionário ${indice + 1}`,
+    }));
+    const resultado = gerarEscala(funcionarios, {
+      mes: 12,
+      ano: 2026,
+      modelo: "5X2",
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    }, operacaoSeisDias);
+
+    expect(resultado.valido).toBe(true);
+    if (resultado.valido) {
+      const sugestao = resultado.sugestoes.find((item) => item.tipo === "ABRIR_DIA");
+      expect(sugestao?.tipo === "ABRIR_DIA" && sugestao.diaSemana).toBe("DOMINGO");
+      if (sugestao?.tipo === "ABRIR_DIA") {
+        const alternativa = gerarEscala(funcionarios, {
+          mes: 12,
+          ano: 2026,
+          modelo: "5X2",
+          horarioEntrada: "08:00",
+          horasPorDia: 8,
+          acordoOuConvencao: false,
+          ajuste: { tipo: "ABRIR_DIA", diaSemana: sugestao.diaSemana },
+        }, operacaoSeisDias);
+        expect(alternativa.valido && !alternativa.requerAjuste).toBe(true);
+      }
+    }
   });
 
   it("gera 6x1 quando escolhido, recomenda 5x2 e exibe alerta após 16/12/2026", () => {

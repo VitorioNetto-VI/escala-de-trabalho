@@ -26,7 +26,7 @@ O `npm run build` gera novamente o Prisma Client antes de compilar; configure `D
 ## Uso como visitante
 
 - Informe os dias em que o estabelecimento abre, os horários gerais ou por dia e o fluxo por dia da semana, semana do calendário e mês. Campos de fluxo podem ficar como “Não informado”.
-- A escala mostra se há pelo menos um funcionário em cada dia aberto. Quando faltar cobertura, é possível simular contratação, freelancer, fechamento de um dia de baixo fluxo ou abertura de um dia adicional; a confirmação fica bloqueada enquanto houver falta.
+- A escala mostra se há pelo menos um funcionário em cada dia aberto. As propostas de contratação, freelancer, fechamento de dia de baixo fluxo ou abertura adicional só aparecem após uma simulação confirmar que funcionam. Clique na proposta para gerar imediatamente a escala de teste; a confirmação fica bloqueada enquanto houver falta.
 - É possível cadastrar funcionários individualmente ou informar apenas a quantidade e a carga horária semanal. Funcionários sem idade informada não recebem turno noturno.
 - A escala garante ao menos um domingo de folga mensal por funcionário. Para contas com escala no mês anterior, o gestor pode manter o padrão de folgas ou refazê-lo.
 - Cadastre funcionários individualmente ou importe o modelo CSV; a importação mostra erros por linha e só adiciona os registros após confirmação.

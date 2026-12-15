@@ -168,10 +168,11 @@ function dataTrabalhada(
   return !folgasPorModelo(preferencias.modelo, dia, indiceFuncionario);
 }
 
-export function gerarEscala(
+function gerarEscalaInterna(
   funcionarios: FuncionarioEscala[],
   preferencias: PreferenciasEscala,
   operacao?: Operacao,
+  testarSugestoes = true,
 ): ResultadoGeracao {
   if (preferencias.mes < 1 || preferencias.mes > 12) {
     return { valido: false, motivo: "O mês informado é inválido." };
@@ -446,33 +447,70 @@ export function gerarEscala(
         })
     : [];
   const diasSemCobertura = cobertura.filter((dia) => dia.faltam > 0);
-  const diaFluxoBaixo = operacaoSimulada
-    ? operacaoSimulada.diasAbertos.find((dia) => operacaoSimulada.fluxoPorDia[dia] === "BAIXO")
-      ?? piorDiaAberto(operacaoSimulada)
+  const diasComFluxoInformado = operacaoSimulada?.diasAbertos.filter(
+    (dia) => operacaoSimulada.fluxoPorDia[dia] !== "NAO_INFORMADO",
+  ) ?? [];
+  const diaFluxoBaixo = operacaoSimulada && diasComFluxoInformado.length > 0
+    ? diasComFluxoInformado.find((dia) => operacaoSimulada.fluxoPorDia[dia] === "BAIXO")
+      ?? piorDiaAberto({ ...operacaoSimulada, diasAbertos: diasComFluxoInformado })
     : null;
   const diaParaAbrir = operacaoSimulada ? melhorDiaFechado(operacaoSimulada) : null;
   const sugestoes: SugestaoOperacional[] = [];
 
-  if (diasSemCobertura.length > 0) {
+  if (testarSugestoes && diasSemCobertura.length > 0) {
     const faltaMaxima = Math.max(...diasSemCobertura.map((dia) => dia.faltam));
-    sugestoes.push(
-      { tipo: "CONTRATACAO", quantidade: faltaMaxima, descricao: `Simular a contratação de ${faltaMaxima} funcionário(s) para cobrir os dias com falta de pessoal.` },
-      { tipo: "FREELANCER", quantidade: faltaMaxima, descricao: `Simular ${faltaMaxima} freelancer(s) para cobrir os dias com falta de pessoal.` },
-    );
-    if (diaFluxoBaixo && operacaoSimulada && diasAbertos.length > 1) {
-      sugestoes.push({
-        tipo: "FECHAR_DIA",
-        diaSemana: diaFluxoBaixo,
-        fluxo: operacaoSimulada.fluxoPorDia[diaFluxoBaixo].toLocaleLowerCase("pt-BR"),
-        descricao: `Simular o fechamento de ${diaFluxoBaixo.toLocaleLowerCase("pt-BR")}, dia de menor fluxo informado.`,
-      });
+    for (const tipo of ["CONTRATACAO", "FREELANCER"] as const) {
+      for (let quantidade = faltaMaxima; quantidade <= 100; quantidade += 1) {
+        const ajuste: AjusteOperacional = { tipo, quantidade };
+        const simulacao = gerarEscalaInterna(
+          funcionarios,
+          { ...preferencias, ajuste },
+          operacao,
+          false,
+        );
+        if (simulacao.valido && !simulacao.requerAjuste) {
+          sugestoes.push({
+            tipo,
+            quantidade,
+            descricao: tipo === "CONTRATACAO"
+              ? `Contrate ${quantidade} funcionário(s). Simulação testada e cobertura atendida.`
+              : `Contrate ${quantidade} freelancer(s). Simulação testada e cobertura atendida.`,
+          });
+          break;
+        }
+      }
     }
-    if (diaParaAbrir && operacaoSimulada) {
+    if (diaFluxoBaixo && operacaoSimulada && diasAbertos.length > 1) {
+      const ajuste: AjusteOperacional = { tipo: "FECHAR_DIA", diaSemana: diaFluxoBaixo };
+      const simulacao = gerarEscalaInterna(
+        funcionarios,
+        { ...preferencias, ajuste },
+        operacao,
+        false,
+      );
+      if (simulacao.valido && !simulacao.requerAjuste) {
+        sugestoes.push({
+          tipo: "FECHAR_DIA",
+          diaSemana: diaFluxoBaixo,
+          fluxo: operacaoSimulada.fluxoPorDia[diaFluxoBaixo].toLocaleLowerCase("pt-BR"),
+          descricao: `Feche ${diaFluxoBaixo.toLocaleLowerCase("pt-BR")} (fluxo ${operacaoSimulada.fluxoPorDia[diaFluxoBaixo].toLocaleLowerCase("pt-BR")}). Simulação testada e cobertura atendida.`,
+        });
+      }
+    }
+  } else if (testarSugestoes && operacaoSimulada && diaParaAbrir) {
+    const ajuste: AjusteOperacional = { tipo: "ABRIR_DIA", diaSemana: diaParaAbrir };
+    const simulacao = gerarEscalaInterna(
+      funcionarios,
+      { ...preferencias, ajuste },
+      operacao,
+      false,
+    );
+    if (simulacao.valido && !simulacao.requerAjuste) {
       sugestoes.push({
         tipo: "ABRIR_DIA",
         diaSemana: diaParaAbrir,
         fluxo: operacaoSimulada.fluxoPorDia[diaParaAbrir].toLocaleLowerCase("pt-BR"),
-        descricao: `Simular a abertura de ${diaParaAbrir.toLocaleLowerCase("pt-BR")}.`,
+        descricao: `Abra ${diaParaAbrir.toLocaleLowerCase("pt-BR")} (fluxo ${operacaoSimulada.fluxoPorDia[diaParaAbrir].toLocaleLowerCase("pt-BR")}). Simulação testada e cobertura atendida.`,
       });
     }
   }
@@ -505,4 +543,12 @@ export function gerarEscala(
       || funcionario.tipoVinculo === "FREELANCER_SIMULADO",
     ),
   };
+}
+
+export function gerarEscala(
+  funcionarios: FuncionarioEscala[],
+  preferencias: PreferenciasEscala,
+  operacao?: Operacao,
+): ResultadoGeracao {
+  return gerarEscalaInterna(funcionarios, preferencias, operacao);
 }
