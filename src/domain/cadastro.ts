@@ -63,7 +63,33 @@ export const preferenciasCadastroSchema = z.object({
     }),
     z.object({ tipo: z.literal("FECHAR_DIA"), diaSemana: z.enum(diasDaSemana) }),
     z.object({ tipo: z.literal("ABRIR_DIA"), diaSemana: z.enum(diasDaSemana) }),
+    z.object({
+      tipo: z.literal("REDUZIR_COBERTURA"),
+      diaSemana: z.enum(diasDaSemana),
+      indiceFaixa: z.number().int().min(0).max(23),
+      minimo: z.number().int().min(1).max(1000),
+    }),
+    z.object({
+      tipo: z.literal("REDUZIR_HORARIO"),
+      diaSemana: z.enum(diasDaSemana),
+      fechamento: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    }),
   ]).default({ tipo: "NENHUM" }),
+  ajustes: z.array(z.discriminatedUnion("tipo", [
+    z.object({ tipo: z.enum(["CONTRATACAO", "FREELANCER"]), quantidade: z.number().int().min(1).max(100) }),
+    z.object({ tipo: z.enum(["FECHAR_DIA", "ABRIR_DIA"]), diaSemana: z.enum(diasDaSemana) }),
+    z.object({
+      tipo: z.literal("REDUZIR_COBERTURA"),
+      diaSemana: z.enum(diasDaSemana),
+      indiceFaixa: z.number().int().min(0).max(23),
+      minimo: z.number().int().min(1).max(1000),
+    }),
+    z.object({
+      tipo: z.literal("REDUZIR_HORARIO"),
+      diaSemana: z.enum(diasDaSemana),
+      fechamento: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    }),
+  ])).max(14).default([]),
   manterPadraoAnterior: z.boolean().default(false),
 });
 

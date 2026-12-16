@@ -12,6 +12,11 @@ export const diasDaSemana = [
 
 export type DiaSemana = (typeof diasDaSemana)[number];
 export type NivelFluxo = "BAIXO" | "MEDIO" | "ALTO" | "NAO_INFORMADO";
+export type FaixaCobertura = {
+  inicio: string;
+  fim: string;
+  minimo: number;
+};
 
 export const nivelFluxoSchema = z.enum(["BAIXO", "MEDIO", "ALTO", "NAO_INFORMADO"]);
 
@@ -23,6 +28,11 @@ export const horarioFuncionamentoSchema = z.object({
 export const operacaoSchema = z.object({
   diasAbertos: z.array(z.enum(diasDaSemana)).min(1).max(7),
   horariosPorDia: z.record(z.enum(diasDaSemana), horarioFuncionamentoSchema),
+  coberturaPorDia: z.record(z.enum(diasDaSemana), z.array(z.object({
+    inicio: z.string().regex(/^(?:[01]\d|2[0-3]):(?:00|30)$/),
+    fim: z.string().regex(/^(?:[01]\d|2[0-3]):(?:00|30)$/),
+    minimo: z.number().int().min(1).max(1000),
+  }).strict())).optional(),
   fluxoPorDia: z.record(z.enum(diasDaSemana), nivelFluxoSchema),
   fluxoPorSemana: z.array(nivelFluxoSchema).length(6),
   fluxoPorMes: z.array(nivelFluxoSchema).length(12),
@@ -44,6 +54,25 @@ export const operacaoSchema = z.object({
         path: ["horariosPorDia", dia],
         message: "O fechamento deve ser depois da abertura do estabelecimento.",
       });
+    }
+
+    const faixas = operacao.coberturaPorDia?.[dia] ?? [];
+    for (let indice = 0; indice < faixas.length; indice += 1) {
+      const faixa = faixas[indice];
+      if (faixa.inicio >= faixa.fim || faixa.inicio < horario.abertura || faixa.fim > horario.fechamento) {
+        contexto.addIssue({
+          code: "custom",
+          path: ["coberturaPorDia", dia, indice],
+          message: "A faixa de cobertura deve ficar dentro do horário de funcionamento.",
+        });
+      }
+      if (indice > 0 && faixas[indice - 1].fim > faixa.inicio) {
+        contexto.addIssue({
+          code: "custom",
+          path: ["coberturaPorDia", dia, indice],
+          message: "As faixas de cobertura do dia não podem se sobrepor.",
+        });
+      }
     }
   }
 });

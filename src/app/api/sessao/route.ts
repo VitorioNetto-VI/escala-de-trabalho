@@ -51,6 +51,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       fuso: usuario.empresa.fuso,
       diasAbertos: usuario.empresa.diasAbertos,
       horariosFuncionamento: usuario.empresa.horariosFuncionamento,
+      coberturaPorDia: usuario.empresa.coberturaPorDia,
       fluxoPorDia: usuario.empresa.fluxoPorDia,
       fluxoPorSemana: usuario.empresa.fluxoPorSemana,
       fluxoPorMes: usuario.empresa.fluxoPorMes,

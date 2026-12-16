@@ -49,6 +49,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           ...entrada.data.empresa,
           diasAbertos: entrada.data.operacao.diasAbertos as Prisma.InputJsonValue,
           horariosFuncionamento: entrada.data.operacao.horariosPorDia as Prisma.InputJsonValue,
+          coberturaPorDia: entrada.data.operacao.coberturaPorDia as Prisma.InputJsonValue | undefined,
           fluxoPorDia: entrada.data.operacao.fluxoPorDia as Prisma.InputJsonValue,
           fluxoPorSemana: entrada.data.operacao.fluxoPorSemana as Prisma.InputJsonValue,
           fluxoPorMes: entrada.data.operacao.fluxoPorMes as Prisma.InputJsonValue,

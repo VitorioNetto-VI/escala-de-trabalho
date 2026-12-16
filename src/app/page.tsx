@@ -13,6 +13,7 @@ import type { AjusteOperacional, ModeloEscala } from "@/domain/geradorEscala";
 import {
   diasDaSemana,
   operacaoSchema,
+  type FaixaCobertura,
   type DiaSemana,
   type NivelFluxo,
   type Operacao,
@@ -42,10 +43,16 @@ const resultadoGeracaoSchema = z.object({
   cobertura: z.array(z.object({
     diaSemana: z.enum(diasDaSemana),
     data: z.string(),
+    inicio: z.string(),
+    fim: z.string(),
     escalados: z.number(),
     minimo: z.number(),
     faltam: z.number(),
   })),
+  demandaSemanalHoras: z.number(),
+  capacidadeSemanalHoras: z.number(),
+  deficitSemanalHoras: z.number(),
+  deficitSemanalPessoas: z.number(),
   sugestoes: z.array(z.discriminatedUnion("tipo", [
     z.object({
       tipo: z.enum(["CONTRATACAO", "FREELANCER"]),
@@ -56,6 +63,20 @@ const resultadoGeracaoSchema = z.object({
       tipo: z.enum(["FECHAR_DIA", "ABRIR_DIA"]),
       diaSemana: z.enum(diasDaSemana),
       fluxo: z.string(),
+      descricao: z.string(),
+    }),
+    z.object({
+      tipo: z.literal("REDUZIR_COBERTURA"),
+      diaSemana: z.enum(diasDaSemana),
+      indiceFaixa: z.number(),
+      minimo: z.number(),
+      descricao: z.string(),
+    }),
+    z.object({
+      tipo: z.literal("REDUZIR_HORARIO"),
+      diaSemana: z.enum(diasDaSemana),
+      fechamento: z.string(),
+      horasReduzidas: z.number(),
       descricao: z.string(),
     }),
   ])),
@@ -96,6 +117,7 @@ const sessaoRespostaSchema = z.object({
     fuso: z.string(),
     diasAbertos: z.unknown().nullable(),
     horariosFuncionamento: z.unknown().nullable(),
+    coberturaPorDia: z.unknown().nullable(),
     fluxoPorDia: z.unknown().nullable(),
     fluxoPorSemana: z.unknown().nullable(),
     fluxoPorMes: z.unknown().nullable(),
@@ -137,6 +159,10 @@ const defaultHorariosPorDia = Object.fromEntries(
 const defaultFluxoPorDia = Object.fromEntries(
   diasDaSemana.map((dia) => [dia, "NAO_INFORMADO"]),
 ) as Record<DiaSemana, NivelFluxo>;
+const defaultCoberturaPorDia = diasDaSemana.reduce(
+  (atual, dia) => ({ ...atual, [dia]: [] }),
+  {} as Record<DiaSemana, { inicio: string; fim: string; minimo: string }[]>,
+);
 const modelos: { valor: ModeloEscala; rotulo: string }[] = [
   { valor: "5X2", rotulo: "5x2 — recomendado" },
   { valor: "4X3", rotulo: "4x3" },
@@ -161,6 +187,8 @@ type RascunhoFuncionario = {
   tempoEmpresaMeses: string;
   senioridade: "JUNIOR" | "PLENO" | "SENIOR";
 };
+
+type AjusteSelecionado = Exclude<AjusteOperacional, { tipo: "NENHUM" }>;
 
 function erroDeResposta(valor: unknown, fallback: string): string {
   const resultado = erroRespostaSchema.safeParse(valor);
@@ -200,6 +228,7 @@ export default function Home() {
   const [modoHorario, setModoHorario] = useState<"GERAL" | "POR_DIA">("GERAL");
   const [horarioGeral, setHorarioGeral] = useState(defaultHorario);
   const [horariosPorDia, setHorariosPorDia] = useState(defaultHorariosPorDia);
+  const [coberturaPorDia, setCoberturaPorDia] = useState(defaultCoberturaPorDia);
   const [fluxoPorDia, setFluxoPorDia] = useState(defaultFluxoPorDia);
   const [fluxoPorSemana, setFluxoPorSemana] = useState<NivelFluxo[]>(Array(6).fill("NAO_INFORMADO"));
   const [fluxoPorMes, setFluxoPorMes] = useState<NivelFluxo[]>(Array(12).fill("NAO_INFORMADO"));
@@ -223,7 +252,7 @@ export default function Home() {
   const [usuarioAutenticado, setUsuarioAutenticado] = useState(false);
   const [escalaAnteriorDisponivel, setEscalaAnteriorDisponivel] = useState(false);
   const [manterPadraoAnterior, setManterPadraoAnterior] = useState(false);
-  const [ajuste, setAjuste] = useState<AjusteOperacional>({ tipo: "NENHUM" });
+  const [ajustes, setAjustes] = useState<AjusteSelecionado[]>([]);
   const [paginaItens, setPaginaItens] = useState(0);
 
   function operacaoAtual(): Operacao {
@@ -231,36 +260,61 @@ export default function Home() {
       dia,
       modoHorario === "GERAL" ? horarioGeral : horariosPorDia[dia],
     ])) as Operacao["horariosPorDia"];
+    const cobertura = Object.fromEntries(diasDaSemana.map((dia) => [
+      dia,
+      coberturaPorDia[dia].flatMap((faixa) => {
+        const minimo = Number(faixa.minimo);
+        return faixa.minimo.trim() && Number.isInteger(minimo) && minimo > 0
+          ? [{ inicio: faixa.inicio, fim: faixa.fim, minimo }]
+          : [];
+      }).sort((a, b) => a.inicio.localeCompare(b.inicio)),
+    ])) as Record<DiaSemana, FaixaCobertura[]>;
 
     return operacaoSchema.parse({
       diasAbertos,
       horariosPorDia: horarios,
+      coberturaPorDia: cobertura,
       fluxoPorDia,
       fluxoPorSemana,
       fluxoPorMes,
     });
   }
 
-  function selecionarSugestao(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): void {
-    let novoAjuste: AjusteOperacional;
+  function ajusteDaSugestao(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): AjusteSelecionado {
     if ("quantidade" in sugestao) {
-      novoAjuste = { tipo: sugestao.tipo, quantidade: sugestao.quantidade };
-    } else {
-      novoAjuste = { tipo: sugestao.tipo, diaSemana: sugestao.diaSemana };
+      return { tipo: sugestao.tipo, quantidade: sugestao.quantidade };
     }
-    setAjuste(novoAjuste);
-    void gerarPrevia(novoAjuste);
+    if ("fluxo" in sugestao) {
+      return { tipo: sugestao.tipo, diaSemana: sugestao.diaSemana };
+    }
+    if (sugestao.tipo === "REDUZIR_COBERTURA") {
+      return {
+        tipo: sugestao.tipo,
+        diaSemana: sugestao.diaSemana,
+        indiceFaixa: sugestao.indiceFaixa,
+        minimo: sugestao.minimo,
+      };
+    }
+    return {
+      tipo: sugestao.tipo,
+      diaSemana: sugestao.diaSemana,
+      fechamento: sugestao.fechamento,
+    };
+  }
+
+  function selecionarSugestao(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): void {
+    const novoAjuste = ajusteDaSugestao(sugestao);
+    const jaSelecionado = ajustes.some((ajusteAtual) => JSON.stringify(ajusteAtual) === JSON.stringify(novoAjuste));
+    const atualizados = jaSelecionado
+      ? ajustes.filter((ajusteAtual) => JSON.stringify(ajusteAtual) !== JSON.stringify(novoAjuste))
+      : [...ajustes, novoAjuste];
+    setAjustes(atualizados);
+    void gerarPrevia(atualizados);
   }
 
   function sugestaoSelecionada(sugestao: z.infer<typeof resultadoGeracaoSchema>["sugestoes"][number]): boolean {
-    if ("quantidade" in sugestao) {
-      return "quantidade" in ajuste
-        && ajuste.tipo === sugestao.tipo
-        && ajuste.quantidade === sugestao.quantidade;
-    }
-    return "diaSemana" in ajuste
-      && ajuste.tipo === sugestao.tipo
-      && ajuste.diaSemana === sugestao.diaSemana;
+    const ajuste = ajusteDaSugestao(sugestao);
+    return ajustes.some((ajusteAtual) => JSON.stringify(ajusteAtual) === JSON.stringify(ajuste));
   }
 
   useEffect(() => {
@@ -284,6 +338,7 @@ export default function Home() {
         const operacao = operacaoSchema.safeParse({
           diasAbertos: dados.data.empresa.diasAbertos,
           horariosPorDia: dados.data.empresa.horariosFuncionamento,
+          coberturaPorDia: dados.data.empresa.coberturaPorDia ?? undefined,
           fluxoPorDia: dados.data.empresa.fluxoPorDia,
           fluxoPorSemana: dados.data.empresa.fluxoPorSemana,
           fluxoPorMes: dados.data.empresa.fluxoPorMes,
@@ -291,6 +346,13 @@ export default function Home() {
         if (operacao.success) {
           setDiasAbertos(operacao.data.diasAbertos);
           setHorariosPorDia(operacao.data.horariosPorDia);
+          setCoberturaPorDia(Object.fromEntries(diasDaSemana.map((dia) => [
+            dia,
+            (operacao.data.coberturaPorDia?.[dia] ?? []).map((faixa) => ({
+              ...faixa,
+              minimo: String(faixa.minimo),
+            })),
+          ])) as typeof coberturaPorDia);
           setFluxoPorDia(operacao.data.fluxoPorDia);
           setFluxoPorSemana(operacao.data.fluxoPorSemana);
           setFluxoPorMes(operacao.data.fluxoPorMes);
@@ -416,8 +478,18 @@ export default function Home() {
     setEscalaSalva(false);
   }
 
-  function dadosGeracaoAtual(ajusteAtual: AjusteOperacional = ajuste) {
+  function dadosGeracaoAtual(ajustesAtuais: AjusteSelecionado[] = ajustes) {
     const partesData = mesAno.split("-");
+    let operacao: Operacao;
+    try {
+      operacao = operacaoAtual();
+    } catch (falha: unknown) {
+      setErro(falha instanceof z.ZodError
+        ? falha.issues.map((problema) => problema.message).join(" ")
+        : "Confira os dias, faixas e horários de funcionamento.");
+      return null;
+    }
+
     const dados = geracaoVisitanteSchema.safeParse({
       empresa: {
         nome: empresa.nome,
@@ -435,10 +507,11 @@ export default function Home() {
         horarioEntrada,
         horasPorDia: Number(horasPorDia),
         acordoOuConvencao: acordo,
-        ajuste: ajusteAtual,
+        ajuste: { tipo: "NENHUM" },
+        ajustes: ajustesAtuais,
         manterPadraoAnterior,
       },
-      operacao: operacaoAtual(),
+      operacao,
     });
 
     if (!dados.success) {
@@ -449,7 +522,7 @@ export default function Home() {
     return dados.data;
   }
 
-  async function gerarPrevia(ajusteAtual: AjusteOperacional = ajuste): Promise<void> {
+  async function gerarPrevia(ajustesAtuais: AjusteSelecionado[] = ajustes): Promise<void> {
     setErro("");
     setResultado(null);
     setConfirmada(false);
@@ -460,7 +533,7 @@ export default function Home() {
       return;
     }
 
-    const dados = dadosGeracaoAtual(ajusteAtual);
+    const dados = dadosGeracaoAtual(ajustesAtuais);
     if (!dados) return;
 
     setGerando(true);
@@ -726,6 +799,83 @@ export default function Home() {
           </div>
 
           <div className="mt-6 grid gap-6 lg:grid-cols-2">
+            <div className="lg:col-span-2">
+              <h3 className="font-bold">Cobertura mínima por faixa de horário</h3>
+              <p className="mt-1 text-sm text-slate-600">
+                Informe quantas pessoas precisam estar escaladas simultaneamente em cada faixa dos dias abertos.
+                As faixas não podem se sobrepor e devem ficar dentro do horário de funcionamento.
+              </p>
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                {diasDaSemana.map((dia) => {
+                  const horarioDia = modoHorario === "GERAL" ? horarioGeral : horariosPorDia[dia];
+                  return (
+                    <fieldset key={`cobertura-${dia}`} className="rounded-lg border border-slate-200 p-3">
+                      <legend className="px-1 text-sm font-semibold">
+                        {nomesDias[dia]}{diasAbertos.includes(dia) ? "" : " (fechado)"}
+                      </legend>
+                      <div className="space-y-2">
+                        {coberturaPorDia[dia].map((faixa, indice) => (
+                          <div key={`${dia}-faixa-${indice}`} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
+                            <label className="grid gap-1 text-xs">
+                              Início
+                              <input type="time" step="1800" className="min-w-0 rounded border border-slate-300 px-2 py-1.5"
+                                value={faixa.inicio}
+                                onChange={(event) => setCoberturaPorDia((atual) => ({
+                                  ...atual,
+                                  [dia]: atual[dia].map((item, atualIndice) =>
+                                    atualIndice === indice ? { ...item, inicio: event.target.value } : item,
+                                  ),
+                                }))} />
+                            </label>
+                            <label className="grid gap-1 text-xs">
+                              Fim
+                              <input type="time" step="1800" className="min-w-0 rounded border border-slate-300 px-2 py-1.5"
+                                value={faixa.fim}
+                                onChange={(event) => setCoberturaPorDia((atual) => ({
+                                  ...atual,
+                                  [dia]: atual[dia].map((item, atualIndice) =>
+                                    atualIndice === indice ? { ...item, fim: event.target.value } : item,
+                                  ),
+                                }))} />
+                            </label>
+                            <label className="grid gap-1 text-xs">
+                              Pessoas mín.
+                              <input type="number" min="1" max="1000" className="min-w-0 rounded border border-slate-300 px-2 py-1.5"
+                                value={faixa.minimo}
+                                onChange={(event) => setCoberturaPorDia((atual) => ({
+                                  ...atual,
+                                  [dia]: atual[dia].map((item, atualIndice) =>
+                                    atualIndice === indice ? { ...item, minimo: event.target.value } : item,
+                                  ),
+                                }))} />
+                            </label>
+                            <button type="button" aria-label={`Remover faixa ${indice + 1} de ${nomesDias[dia]}`}
+                              className="mb-1 text-xs font-semibold text-red-700 underline"
+                              onClick={() => setCoberturaPorDia((atual) => ({
+                                ...atual,
+                                [dia]: atual[dia].filter((_, atualIndice) => atualIndice !== indice),
+                              }))}>
+                              Remover
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                      <button type="button" className="mt-2 text-sm font-semibold text-emerald-800 underline"
+                        onClick={() => setCoberturaPorDia((atual) => ({
+                          ...atual,
+                          [dia]: [...atual[dia], {
+                            inicio: horarioDia.abertura,
+                            fim: horarioDia.fechamento,
+                            minimo: "",
+                          }],
+                        }))}>
+                        Adicionar faixa
+                      </button>
+                    </fieldset>
+                  );
+                })}
+              </div>
+            </div>
             <div>
               <h3 className="font-bold">Fluxo por dia da semana</h3>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
@@ -933,7 +1083,7 @@ export default function Home() {
                   setResultado(null);
                   setEscalaAnteriorDisponivel(false);
                   setManterPadraoAnterior(false);
-                  setAjuste({ tipo: "NENHUM" });
+                  setAjustes([]);
                 }} />
             </label>
             <label className="grid gap-1 text-sm font-medium">
@@ -1035,13 +1185,23 @@ export default function Home() {
               <div className={`mt-4 rounded-lg p-3 text-sm ${resultado.requerAjuste ? "bg-red-50 text-red-950" : "bg-emerald-50 text-emerald-950"}`}>
                 <h3 className="font-bold">
                   {resultado.requerAjuste
-                    ? "Falta cobertura em alguns dias (mínimo: 1 funcionário por dia aberto)"
-                    : "Cobertura mínima atendida: há pelo menos 1 funcionário em cada dia aberto"}
+                    ? "A escala não foi gerada porque há déficit de capacidade ou cobertura"
+                    : "Cobertura mínima atendida em todas as faixas"}
                 </h3>
+                <p className="mt-1">
+                  Demanda: {resultado.demandaSemanalHoras.toFixed(1)} h/semana ·
+                  Capacidade: {resultado.capacidadeSemanalHoras.toFixed(1)} h/semana
+                  {resultado.deficitSemanalHoras > 0 && (
+                    <> · Déficit: {resultado.deficitSemanalHoras.toFixed(1)} h/semana
+                      ({resultado.deficitSemanalPessoas} funcionário(s) pela carga semanal)</>
+                  )}
+                </p>
                 {resultado.requerAjuste && (
                   <ul className="mt-2 list-inside list-disc">
                     {resultado.cobertura.filter((dia) => dia.faltam > 0).map((dia) => (
-                      <li key={dia.data}>{nomesDias[dia.diaSemana]}, {dia.data}: faltam {dia.faltam}</li>
+                      <li key={`${dia.data}-${dia.inicio}-${dia.fim}`}>
+                        {nomesDias[dia.diaSemana]}, {dia.data}, {dia.inicio}–{dia.fim}: faltam {dia.faltam}
+                      </li>
                     ))}
                   </ul>
                 )}
@@ -1055,7 +1215,8 @@ export default function Home() {
                     : "Cenário adicional testado"}
                 </h3>
                 <p className="mt-1 text-sm text-amber-900">
-                  Clique em uma proposta para abrir imediatamente a escala simulada. Só confirme depois de revisar o resultado.
+                  Selecione uma ou mais propostas para combinar as mudanças e resimular. As simulações não consomem cota;
+                  somente a confirmação final conta como geração.
                 </p>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                   {resultado.sugestoes.map((sugestao, indice) => (
@@ -1067,7 +1228,7 @@ export default function Home() {
                           : "border-amber-300 bg-white hover:border-amber-500"
                       }`}>
                       <span className="font-semibold">{sugestao.descricao}</span>
-                      {"diaSemana" in sugestao && (
+                      {"fluxo" in sugestao && (
                         <span className="mt-1 block text-xs text-slate-600">
                           Fluxo do dia: {sugestao.fluxo}
                         </span>

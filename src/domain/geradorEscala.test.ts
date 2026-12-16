@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gerarEscala } from "./geradorEscala";
+import { gerarEscala, type AjusteOperacional } from "./geradorEscala";
 import type { Operacao } from "./operacao";
 
 const funcionario = {
@@ -10,8 +10,14 @@ const funcionario = {
   cargaHorariaSemanal: 40,
   senioridade: "PLENO" as const,
 };
+const coberturaPadrao = Object.fromEntries(
+  ["SEGUNDA", "TERCA", "QUARTA", "QUINTA", "SEXTA", "SABADO", "DOMINGO"].map((dia) => [
+    dia,
+    [{ inicio: "08:00", fim: "17:00", minimo: 1 }],
+  ]),
+) as NonNullable<Operacao["coberturaPorDia"]>;
 const operacao: Operacao = {
-  diasAbertos: ["SEGUNDA"],
+  diasAbertos: ["QUARTA"],
   horariosPorDia: {
     SEGUNDA: { abertura: "08:00", fechamento: "17:00" },
     TERCA: { abertura: "08:00", fechamento: "17:00" },
@@ -21,6 +27,7 @@ const operacao: Operacao = {
     SABADO: { abertura: "08:00", fechamento: "17:00" },
     DOMINGO: { abertura: "08:00", fechamento: "17:00" },
   },
+  coberturaPorDia: coberturaPadrao,
   fluxoPorDia: {
     SEGUNDA: "BAIXO",
     TERCA: "NAO_INFORMADO",
@@ -40,7 +47,7 @@ const operacaoTodosDias: Operacao = {
 const operacaoSegundaETerca: Operacao = {
   ...operacao,
   diasAbertos: ["SEGUNDA", "TERCA"],
-  fluxoPorDia: { ...operacao.fluxoPorDia, SEGUNDA: "MEDIO", TERCA: "BAIXO" },
+  fluxoPorDia: { ...operacao.fluxoPorDia, SEGUNDA: "BAIXO", TERCA: "MEDIO" },
 };
 const operacaoSeisDias: Operacao = {
   ...operacaoTodosDias,
@@ -56,7 +63,7 @@ describe("gerador de escala", () => {
       horarioEntrada: "08:00",
       horasPorDia: 8,
       acordoOuConvencao: false,
-    });
+    }, operacao);
 
     expect(resultado.valido).toBe(true);
     if (resultado.valido) {
@@ -74,7 +81,14 @@ describe("gerador de escala", () => {
       horasPorDia: 8,
       acordoOuConvencao: false,
     };
-    const previa = gerarEscala([funcionario], preferencias, operacao);
+    const operacaoComFalta = {
+      ...operacao,
+      coberturaPorDia: {
+        ...coberturaPadrao,
+        QUARTA: [{ inicio: "08:00", fim: "17:00", minimo: 2 }],
+      },
+    };
+    const previa = gerarEscala([funcionario], preferencias, operacaoComFalta);
 
     expect(previa.valido).toBe(true);
     if (!previa.valido) return;
@@ -82,17 +96,38 @@ describe("gerador de escala", () => {
     expect(previa.sugestoes.some((sugestao) => sugestao.tipo === "CONTRATACAO")).toBe(true);
     expect(previa.sugestoes.some((sugestao) => sugestao.tipo === "FECHAR_DIA")).toBe(false);
     for (const sugestao of previa.sugestoes) {
-      const ajuste = "quantidade" in sugestao
+      const ajuste: AjusteOperacional = "quantidade" in sugestao
         ? { tipo: sugestao.tipo, quantidade: sugestao.quantidade }
-        : { tipo: sugestao.tipo, diaSemana: sugestao.diaSemana };
-      const alternativa = gerarEscala([funcionario], { ...preferencias, ajuste }, operacao);
-      expect(alternativa.valido && !alternativa.requerAjuste).toBe(true);
+        : "fluxo" in sugestao
+          ? { tipo: sugestao.tipo, diaSemana: sugestao.diaSemana }
+          : "indiceFaixa" in sugestao
+            ? {
+                tipo: sugestao.tipo,
+                diaSemana: sugestao.diaSemana,
+                indiceFaixa: sugestao.indiceFaixa,
+                minimo: sugestao.minimo,
+              }
+            : {
+                tipo: sugestao.tipo,
+                diaSemana: sugestao.diaSemana,
+                fechamento: sugestao.fechamento,
+              };
+      const alternativa = gerarEscala([funcionario], { ...preferencias, ajuste }, operacaoComFalta);
+      expect(alternativa.valido).toBe(true);
+      if (alternativa.valido) {
+        expect(alternativa.deficitSemanalHoras + alternativa.cobertura.reduce((total, item) => total + item.faltam, 0))
+          .toBeLessThan(previa.deficitSemanalHoras + previa.cobertura.reduce((total, item) => total + item.faltam, 0));
+      }
     }
 
+    const contratacao = previa.sugestoes.find((sugestao) => sugestao.tipo === "CONTRATACAO");
     const simulacao = gerarEscala([funcionario], {
       ...preferencias,
-      ajuste: { tipo: "CONTRATACAO", quantidade: 1 },
-    }, operacao);
+      ajuste: {
+        tipo: "CONTRATACAO",
+        quantidade: contratacao?.tipo === "CONTRATACAO" ? contratacao.quantidade : 1,
+      },
+    }, operacaoComFalta);
     expect(simulacao.valido).toBe(true);
     if (simulacao.valido) {
       expect(simulacao.requerAjuste).toBe(false);
@@ -109,7 +144,7 @@ describe("gerador de escala", () => {
       horarioEntrada: "08:00",
       horasPorDia: 8,
       acordoOuConvencao: false,
-    });
+    }, operacao);
 
     expect(resultado.valido).toBe(true);
     if (resultado.valido) {
@@ -129,7 +164,7 @@ describe("gerador de escala", () => {
       horarioEntrada: "08:00",
       horasPorDia: 8,
       acordoOuConvencao: false,
-    });
+    }, operacaoTodosDias);
 
     expect(resultado.valido).toBe(false);
     if (!resultado.valido) {
@@ -169,7 +204,7 @@ describe("gerador de escala", () => {
     expect(resultado.valido).toBe(true);
     if (resultado.valido) {
       const sugestao = resultado.sugestoes.find((item) => item.tipo === "FECHAR_DIA");
-      expect(sugestao?.tipo === "FECHAR_DIA" && sugestao.diaSemana).toBe("TERCA");
+      expect(sugestao?.tipo === "FECHAR_DIA" && sugestao.diaSemana).toBe("SEGUNDA");
       if (sugestao?.tipo === "FECHAR_DIA") {
         const alternativa = gerarEscala(funcionarios, {
           mes: 2,
@@ -186,7 +221,7 @@ describe("gerador de escala", () => {
   });
 
   it("sugere abrir outro dia somente quando a equipe atual cobre a expansão", () => {
-    const funcionarios = Array.from({ length: 4 }, (_, indice) => ({
+    const funcionarios = Array.from({ length: 25 }, (_, indice) => ({
       ...funcionario,
       id: `func-${indice + 1}`,
       nome: `Funcionário ${indice + 1}`,
@@ -227,13 +262,19 @@ describe("gerador de escala", () => {
       horarioEntrada: "08:00",
       horasPorDia: 7,
       acordoOuConvencao: false,
+    }, {
+      ...operacao,
+      coberturaPorDia: { ...coberturaPadrao, QUARTA: [{ inicio: "08:00", fim: "16:00", minimo: 1 }] },
     });
 
     expect(resultado.valido).toBe(true);
     if (resultado.valido) {
       expect(resultado.modeloRecomendado).toBe("5X2");
       expect(resultado.avisos.join(" ")).toContain("Recomendamos o modelo 5x2");
-      expect(resultado.itens.filter((item) => item.tipo === "FOLGA")).toHaveLength(4);
+      expect(resultado.itens.filter((item) =>
+        item.tipo === "FOLGA"
+        && new Date(`${item.data}T00:00:00.000Z`).getUTCDay() === 0,
+      )).toHaveLength(4);
     }
   });
 
@@ -248,6 +289,18 @@ describe("gerador de escala", () => {
         horasPorDia: 8,
         acordoOuConvencao: false,
       },
+      {
+        ...operacao,
+        diasAbertos: ["QUARTA"],
+        horariosPorDia: {
+          ...operacao.horariosPorDia,
+          QUARTA: { abertura: "20:00", fechamento: "23:00" },
+        },
+        coberturaPorDia: {
+          ...coberturaPadrao,
+          QUARTA: [{ inicio: "22:00", fim: "23:00", minimo: 1 }],
+        },
+      },
     );
 
     expect(resultado.valido).toBe(false);
@@ -261,7 +314,7 @@ describe("gerador de escala", () => {
       horarioEntrada: "08:00",
       horasPorDia: 9,
       acordoOuConvencao: false,
-    });
+    }, operacao);
 
     expect(resultado.valido).toBe(false);
   });
@@ -274,11 +327,113 @@ describe("gerador de escala", () => {
       horarioEntrada: "08:00",
       horasPorDia: 12,
       acordoOuConvencao: true,
+    }, {
+      ...operacaoTodosDias,
+      horariosPorDia: Object.fromEntries(
+        Object.keys(operacaoTodosDias.horariosPorDia).map((dia) => [
+          dia,
+          { abertura: "08:00", fechamento: "21:00" },
+        ]),
+      ) as Operacao["horariosPorDia"],
+      coberturaPorDia: Object.fromEntries(
+        Object.keys(operacaoTodosDias.horariosPorDia).map((dia) => [
+          dia,
+          [{ inicio: "08:00", fim: "21:00", minimo: 1 }],
+        ]),
+      ) as NonNullable<Operacao["coberturaPorDia"]>,
     });
 
     expect(resultado.valido).toBe(true);
     if (resultado.valido) {
       expect(resultado.avisos.join(" ")).toContain("12x36");
+    }
+  });
+
+  it("solicita cobertura antes de gerar quando nenhuma faixa mínima foi informada", () => {
+    const resultado = gerarEscala([funcionario], {
+      mes: 2,
+      ano: 2027,
+      modelo: "5X2",
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    }, {
+      ...operacao,
+      coberturaPorDia: { ...coberturaPadrao, QUARTA: [] },
+    });
+
+    expect(resultado.valido).toBe(false);
+    if (!resultado.valido) expect(resultado.motivo).toContain("Informe a cobertura mínima por faixa");
+  });
+
+  it("escala 25 funcionários em 5x2 com turnos distribuídos e bloqueia demanda acima da capacidade", () => {
+    const equipe = Array.from({ length: 25 }, (_, indice) => ({
+      ...funcionario,
+      id: `equipe-${indice + 1}`,
+      nome: `Pessoa ${indice + 1}`,
+    }));
+    const horariosPorDia = Object.fromEntries(
+      Object.keys(operacao.horariosPorDia).map((dia) => [
+        dia,
+        { abertura: "08:00", fechamento: "22:00" },
+      ]),
+    ) as Operacao["horariosPorDia"];
+    const criarOperacao = (minimoManha: number, minimoTarde: number): Operacao => ({
+      ...operacaoTodosDias,
+      horariosPorDia,
+      coberturaPorDia: Object.fromEntries(
+        Object.keys(operacao.horariosPorDia).map((dia) => [
+          dia,
+          [
+            { inicio: "08:00", fim: "16:00", minimo: minimoManha },
+            { inicio: "16:00", fim: "22:00", minimo: minimoTarde },
+          ],
+        ]),
+      ) as NonNullable<Operacao["coberturaPorDia"]>,
+    });
+    const preferencias = {
+      mes: 2,
+      ano: 2027,
+      modelo: "5X2" as const,
+      horarioEntrada: "08:00",
+      horasPorDia: 8,
+      acordoOuConvencao: false,
+    };
+
+    const suficiente = gerarEscala(equipe, preferencias, criarOperacao(16, 1));
+    expect(suficiente.valido).toBe(true);
+    if (suficiente.valido) {
+      expect(suficiente.requerAjuste).toBe(false);
+      expect(suficiente.demandaSemanalHoras).toBe(938);
+      const folgasPorDia = new Map<number, Set<string>>();
+      for (const item of suficiente.itens) {
+        const indiceDia = new Date(`${item.data}T00:00:00.000Z`).getUTCDay();
+        const folgas = folgasPorDia.get(indiceDia) ?? new Set<string>();
+        if (item.tipo === "FOLGA") folgas.add(item.funcionarioId);
+        folgasPorDia.set(indiceDia, folgas);
+      }
+      expect(new Set([...folgasPorDia.values()].map((folgas) => folgas.size)).size).toBeGreaterThan(1);
+    }
+
+    const insuficiente = gerarEscala(equipe, preferencias, criarOperacao(18, 1));
+    expect(insuficiente.valido).toBe(true);
+    if (insuficiente.valido) {
+      expect(insuficiente.itens).toHaveLength(0);
+      expect(insuficiente.deficitSemanalHoras).toBe(50);
+      expect(insuficiente.deficitSemanalPessoas).toBe(2);
+      const contratar = insuficiente.sugestoes.find((sugestao) => sugestao.tipo === "CONTRATACAO");
+      expect(contratar?.tipo === "CONTRATACAO" && contratar.quantidade).toBe(2);
+      if (contratar?.tipo === "CONTRATACAO") {
+        const simulacao = gerarEscala(equipe, {
+          ...preferencias,
+          ajustes: [{ tipo: "CONTRATACAO", quantidade: contratar.quantidade }],
+        }, criarOperacao(18, 1));
+        expect(simulacao.valido && simulacao.requerAjuste).toBe(true);
+        if (simulacao.valido) {
+          expect(simulacao.deficitSemanalHoras).toBeLessThan(insuficiente.deficitSemanalHoras);
+          expect(simulacao.itens).toHaveLength(0);
+        }
+      }
     }
   });
 });

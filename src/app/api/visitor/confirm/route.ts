@@ -107,12 +107,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
-  if (contaAtiva && resultado.requerAjuste) {
+  if (resultado.requerAjuste) {
     return definirCookieVisitante(
       NextResponse.json({
-        erro: "A escala ainda tem dias sem a cobertura mínima. Escolha uma sugestão e gere uma nova prévia.",
+        erro: "A escala ainda tem déficit de capacidade ou cobertura mínima. Escolha uma sugestão e gere uma nova prévia.",
         cobertura: resultado.cobertura,
         sugestoes: resultado.sugestoes,
+        demandaSemanalHoras: resultado.demandaSemanalHoras,
+        capacidadeSemanalHoras: resultado.capacidadeSemanalHoras,
+        deficitSemanalHoras: resultado.deficitSemanalHoras,
+        deficitSemanalPessoas: resultado.deficitSemanalPessoas,
       }, { status: 422 }),
       identidade,
     );
@@ -148,6 +152,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         data: {
           diasAbertos: entrada.data.operacao.diasAbertos as Prisma.InputJsonValue,
           horariosFuncionamento: entrada.data.operacao.horariosPorDia as Prisma.InputJsonValue,
+          coberturaPorDia: entrada.data.operacao.coberturaPorDia as Prisma.InputJsonValue | undefined,
           fluxoPorDia: entrada.data.operacao.fluxoPorDia as Prisma.InputJsonValue,
           fluxoPorSemana: entrada.data.operacao.fluxoPorSemana as Prisma.InputJsonValue,
           fluxoPorMes: entrada.data.operacao.fluxoPorMes as Prisma.InputJsonValue,

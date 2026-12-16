@@ -98,17 +98,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     ? cotaFreeAposCadastro(totalGeracoes, contaAtiva.bonusGeracaoUsado)
     : cotaVisitante(totalGeracoes);
 
-  if (!cota.permitido) {
-    return definirCookieVisitante(
-      NextResponse.json({
-        erro: cota.motivo,
-        cadastroNecessario: !contaAtiva,
-        remaining: 0,
-      }, { status: 429 }),
-      identidade,
-    );
-  }
-
   const escalaAnteriorDisponivel = contaAtiva
     ? await temEscalaAnterior(
         contaAtiva.empresaId,
@@ -140,7 +129,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   return definirCookieVisitante(
     NextResponse.json({
       ok: true,
-      restanteAposConfirmacao: cota.restantes - 1,
+      restanteAposConfirmacao: cota.permitido ? cota.restantes - 1 : 0,
       escalaAnteriorDisponivel,
       resultado,
     }),
